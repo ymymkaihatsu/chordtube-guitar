@@ -793,7 +793,10 @@
     if (fr.length !== 6 || fr.some((f) => !Number.isFinite(f) || f < -1 || f > 24)) return null;
     const allowed = new Set(chord.tones.map((t) => t.pc));
     allowed.add(chord.bass);
-    if (opts.anyBass) {
+    if (opts.free) {
+      // 自分で作った・選んだ形: 構成音のチェックはしない（1音以上鳴らすことだけ）
+      if (!fr.some((f) => f >= 0)) return null;
+    } else if (opts.anyBass) {
       // 少ない音モード: 一番低い音がベースでなくてもよい（ベースはベーシストに任せる形）。構成音以外が無いことだけ確認
       const notes = fr.map((f, s) => (f >= 0 ? (TUNING[s] + f) % 12 : -1)).filter((p) => p >= 0);
       if (notes.length < 2 || notes.some((p) => !allowed.has(p))) return null;
@@ -801,6 +804,8 @@
     const pcs = new Set(fr.map((f, s) => (f >= 0 ? (TUNING[s] + f) % 12 : -1)));
     const v = makeVoicing(fr, 0, {});
     v.omitted = chord.tones.filter((t) => t.essential && !pcs.has(t.pc)).map((t) => t.label);
+    // 構成音にない音（自分で作った形で、わざと足した音など）
+    v.outside = [...pcs].filter((p) => p >= 0 && !allowed.has(p));
     return v;
   }
   const fretsKey = (v) => v.frets.map((f) => (f < 0 ? 'x' : f)).join(',');

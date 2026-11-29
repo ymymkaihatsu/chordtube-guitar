@@ -46,7 +46,8 @@
   const sfx = () => (isPiano() ? 'p' : few ? 'f' : '');
   // 楽器ごとの押さえ方（ギター / ピアノ）
   const vGet = (input, n) => (isPiano() ? P.getVoicings(input, n) : G.getVoicings(input, n, { barre, few }));
-  const vFrom = (chord, key) => (isPiano() ? P.fromKey(chord, key) : G.voicingFromFrets(chord, key, { anyBass: few }));
+  // 自分で選んだ・作った形は、構成音のチェックをしない（free）
+  const vFrom = (chord, key) => (isPiano() ? P.fromKey(chord, key) : G.voicingFromFrets(chord, key, { anyBass: few, free: true }));
   const vKey = (v) => (v.piano ? P.keyOf(v) : G.fretsKey(v));
   const prefKey = (n) => `vp${sfx()}:${n}`;
   const songKey = () => `song${sfx()}:${pinsVideo}`;
@@ -61,6 +62,33 @@
   const shiftNow = () => (isPiano() || !isSongPage() ? 0 : G.shapeShift(capoNow(), tuneNow()));
   // ページのコード名（実音）→ 押さえる形のコード名
   const toShape = (name) => G.transposeName(name, shiftNow());
+  // 自分の形（★）: コード名ごとに、作った押さえ方を覚える（どの曲でも候補の先頭に出す。ギターだけ）
+  let myForms = {};
+  const myKey = (n) => `my:${n}`;
+  const myList = (n) => (Array.isArray(myForms[myKey(n)]) ? myForms[myKey(n)] : []);
+  function saveMy(n, list) {
+    const k = myKey(n);
+    if (list.length) { myForms[k] = list; putGlobal(k, list); }
+    else { delete myForms[k]; delGlobal(k); }
+  }
+  // 「いつもの形」「自分の形」の保存: ふだんは同期（sync）へ。容量の上限などで失敗したら、
+  // この PC の中（local）に控えて、一度だけ知らせる。成功したら控えは消す
+  let spillWarned = false;
+  function putGlobal(k, v) {
+    try {
+      chrome.storage.sync.set({ [k]: v }, () => {
+        if (chrome.runtime.lastError) {
+          chrome.storage.local.set({ [k]: v });
+          if (!spillWarned) { spillWarned = true; toast('同期の保存容量がいっぱいのため、この PC の中だけに保存しました。設定の「バックアップ」で書き出しておくと安心です。'); }
+        } else {
+          chrome.storage.local.remove(k);
+        }
+      });
+    } catch (e) { /* noop */ }
+  }
+  function delGlobal(k) {
+    try { chrome.storage.sync.remove(k); chrome.storage.local.remove(k); } catch (e) { /* noop */ }
+  }
   const pinsNow = () => local[pinKey()] || {};
   const songNow = () => local[songKey()] || {};
   function currentMode() { return (pinsVideo && local[modeKey()]) || globalMode; }
@@ -79,9 +107,18 @@
       ghostA = all.ghostA ?? 17; dotTint = all.dotTint ?? 45;
       layWidth = all.layWidth ?? 0; rowH = all.rowH ?? 92; nameScale = all.nameScale ?? 100; miniScale = all.miniScale ?? 100;
       prefs = {};
-      Object.keys(all).forEach((k) => { if (/^vp[fp]?:/.test(k)) prefs[k] = all[k]; });
+      Object.keys(all).forEach((k) => { if (/^vp[fp]?:/.test(k)) prefs[k] = all[k]; if (/^my:/.test(k)) myForms[k] = all[k]; });
       applyMode();
       refreshAll();
+      // 同期に入りきらず、この PC の中に控えた分も読む
+      chrome.storage.local.get(null, (lv) => {
+        let any = false;
+        Object.keys(lv || {}).forEach((k) => {
+          if (/^vp[fp]?:/.test(k)) { prefs[k] = lv[k]; any = true; }
+          if (/^my:/.test(k)) { myForms[k] = lv[k]; any = true; }
+        });
+        if (any) refreshAll();
+      });
     });
     chrome.storage.onChanged.addListener((ch, area) => {
       if (ch.enabled) enabled = ch.enabled.newValue;
@@ -102,6 +139,11 @@
       });
       Object.keys(ch).forEach((k) => {
         if (area === 'sync' && /^vp[fp]?:/.test(k)) { if (ch[k].newValue) prefs[k] = ch[k].newValue; else delete prefs[k]; }
+        if (area === 'sync' && /^my:/.test(k)) { if (ch[k].newValue) myForms[k] = ch[k].newValue; else delete myForms[k]; }
+        // この PC の中に控えた分（同期の容量を超えたとき）。消えたときは同期のほうに移った・消したとき
+        if (area === 'local' && /^(vp[fp]?|my):/.test(k) && ch[k].newValue !== undefined) {
+          if (k.startsWith('my:')) myForms[k] = ch[k].newValue; else prefs[k] = ch[k].newValue;
+        }
         if (area === 'local' && pinsVideo && k.endsWith(':' + pinsVideo)) {
           if (ch[k].newValue === undefined) delete local[k]; else local[k] = ch[k].newValue;
         }
@@ -287,7 +329,7 @@
         chrome.storage.local.set({ [songKey()]: song, [pinKey()]: pins });
       } else {
         prefs[prefKey(n)] = fretsStr;
-        chrome.storage.sync.set({ [prefKey(n)]: fretsStr });
+        putGlobal(prefKey(n), fretsStr);
       }
     } catch (e) { /* noop */ }
     refreshAll();
@@ -308,7 +350,7 @@
         chrome.storage.local.set({ [songKey()]: song });
       } else if (n && prefs[prefKey(n)]) {
         delete prefs[prefKey(n)];
-        chrome.storage.sync.remove(prefKey(n));
+        delGlobal(prefKey(n));
       }
     } catch (e) { /* noop */ }
     refreshAll();
@@ -359,6 +401,33 @@
     .cap .std { color: #b4321f; font-weight: 700; }
     .cap .omit { display: block; color: #9aa0ab; font-size: 9.5px; }
     .hint { font-size: 10.5px; color: #9aa0ab; margin-top: 4px; }
+    .toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); max-width: min(520px, calc(100vw - 32px)); box-sizing: border-box; padding: 10px 14px; border-radius: 10px; background: #1b1d22; color: #fff; font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", "Segoe UI", sans-serif; box-shadow: 0 8px 24px rgba(0,0,0,.25); pointer-events: auto; cursor: pointer; }
+    .toast[hidden] { display: none; }
+    /* 自分の形（★）・エディタ */
+    .card .star { position: absolute; top: 3px; left: 5px; color: #d23b24; font-size: 12px; line-height: 1; transition: opacity .1s; }
+    .card .tools { position: absolute; top: 2px; left: 2px; display: flex; gap: 2px; opacity: 0; transition: opacity .1s; }
+    .card:hover .tools, .card:focus-visible .tools { opacity: 1; }
+    .card:hover .star { opacity: 0; }
+    .tools span { width: 20px; height: 20px; border-radius: 6px; display: flex; align-items: center; justify-content: center; background: #fff; border: 1px solid #e3e5ea; color: #4a4f5a; }
+    .tools span:hover { color: #d23b24; border-color: #d23b24; }
+    .card.add { justify-content: center; min-width: 64px; border: 1.5px dashed #cfd3da; color: #a3a8b2; }
+    .card.add:hover { color: #d23b24; border-color: #d23b24; background: #fff6f4; }
+    .ed { display: flex; flex-direction: column; gap: 6px; }
+    .edrow { display: flex; align-items: center; gap: 6px; }
+    .edpos { display: flex; flex-direction: column; gap: 4px; }
+    .board { display: block; touch-action: none; cursor: pointer; user-select: none; -webkit-user-select: none; }
+    .edfoot { display: flex; align-items: center; gap: 6px; }
+    .edfoot .tones { flex: 1; }
+    .ib { all: unset; box-sizing: border-box; width: 28px; height: 28px; border-radius: 8px; border: 1px solid #e3e5ea; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; color: #4a4f5a; flex: none; }
+    .ib:hover { background: #f1f2f5; }
+    .ib.ok { background: #d23b24; border-color: #d23b24; color: #fff; }
+    .ib.ok:hover { background: #b4321f; }
+    .ib.shake { animation: ctshake .3s; }
+    @keyframes ctshake { 25% { transform: translateX(-3px); } 75% { transform: translateX(3px); } }
+    .tone.miss { background: #fff4d6; color: #8a5a00; }
+    .tone.miss b { color: #8a5a00; }
+    .tone.out { background: transparent; box-shadow: inset 0 0 0 1px #e0a000; color: #8a5a00; }
+    .tone.out b { color: #8a5a00; }
     .none { font-size: 12px; color: #6a707c; padding: 6px 0; }
     @media (prefers-color-scheme: dark) {
       .tip { background: #1f2229; color: #e9ebef; border-color: #343844; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
@@ -373,6 +442,14 @@
       .card.sel { background: #3a2422; }
       .cap, .bar { color: #9aa0ab; }
       .cap .std, .reset { color: #ff9d8c; }
+      .tools span, .ib { background: #2c3039; border-color: #343844; color: #b9bec8; }
+      .ib:hover { background: #343844; }
+      .ib.ok { background: #d23b24; border-color: #d23b24; color: #fff; }
+      .card.add { border-color: #454a56; color: #6b7180; }
+      .card.add:hover { background: #3a2422; }
+      .tone.miss { background: #3d3216; color: #f2c75c; }
+      .tone.miss b, .tone.out b { color: #f2c75c; }
+      .tone.out { color: #f2c75c; }
     }
   `;
 
@@ -380,8 +457,18 @@
   host.setAttribute('data-ct-guitar', '');
   host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
   const shadow = host.attachShadow({ mode: 'open' });
-  shadow.innerHTML = `<style>${CSS}</style><div class="tip" hidden></div>`;
+  shadow.innerHTML = `<style>${CSS}</style><div class="tip" hidden></div><div class="toast" role="status" hidden></div>`;
   const tip = shadow.querySelector('.tip');
+  const toastEl = shadow.querySelector('.toast');
+  let toastTimer = 0;
+  function toast(text) {
+    ensureHost();
+    toastEl.textContent = text;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 8000);
+  }
+  toastEl.addEventListener('click', () => { toastEl.hidden = true; });
 
   function ensureHost() {
     if (!host.isConnected) (document.body || document.documentElement).appendChild(host);
@@ -617,8 +704,11 @@
       if (v.omitted && v.omitted.length) sub.push(`${v.omitted.join('・')} 省略`);
       return t + (sub.length ? `<span class="omit">${sub.join(' · ')}</span>` : `<span class="omit">${pos}</span>`);
     }
-    let s = (v.standard ? '<span class="std">定番</span> ' : '') + pos;
-    if (v.omitted && v.omitted.length) s += `<span class="omit">${v.omitted.join('・')} 省略</span>`;
+    let s = (v.mine ? '<span class="std">自分の形</span> ' : v.standard ? '<span class="std">定番</span> ' : '') + pos;
+    const sub = [];
+    if (v.omitted && v.omitted.length) sub.push(`${v.omitted.join('・')} 省略`);
+    if (v.outside && v.outside.length) sub.push(`${v.outside.map((p) => NOTE_NAMES[p]).join('・')} 追加`);
+    if (sub.length) s += `<span class="omit">${sub.join(' · ')}</span>`;
     return s;
   }
 
@@ -631,6 +721,13 @@
     if (!r) return false;
     const { chord, chosen, source } = r;
     let list = r.voicings.slice();
+    // 自分の形（★）を先頭に
+    const mineKeys = isPiano() ? [] : myList(chord.name);
+    if (mineKeys.length) {
+      const mine = mineKeys.map((k) => { const v = vFrom(chord, k); if (v) v.mine = true; return v; }).filter(Boolean);
+      const mk = new Set(mine.map(vKey));
+      list = mine.concat(list.filter((v) => !mk.has(vKey(v))));
+    }
     const chosenKey = chosen ? vKey(chosen) : null;
     if (chosen && !list.some((v) => vKey(v) === chosenKey)) list = [chosen].concat(list); // 候補外の形を選んでいたら先頭に
     const tones = chord.tones
@@ -655,11 +752,19 @@
       </div>
       <span class="src">${SOURCE_LABEL[source]}${source !== 'auto' && source !== 'smooth' ? ' · <button type="button" class="reset">自動に戻す</button>' : ''}</span></div>`;
     let body;
-    if (list.length) {
+    const canEdit = !isPiano();
+    const mineSet = new Set(mineKeys);
+    if (current.edit) {
+      body = editorHTML(chord);
+    } else if (list.length || canEdit) {
       body = '<div class="grid">' + list.map((v) => {
         const k = vKey(v);
-        return `<button type="button" class="card${k === chosenKey ? ' sel' : ''}" data-frets="${k}" title="クリックでこの形を表示">${diagramSVG(v, chord)}<div class="cap">${caption(v)}</div></button>`;
-      }).join('') + '</div>';
+        const my = mineSet.has(k);
+        const tools = canEdit
+          ? `<span class="tools"><span data-edit="${k}" role="button" aria-label="この形をもとに作る" title="この形をもとに作る">${ICON.pen}</span>${my ? `<span data-del="${k}" role="button" aria-label="自分の形から外す" title="自分の形から外す">${ICON.trash}</span>` : ''}</span>`
+          : '';
+        return `<button type="button" class="card${k === chosenKey ? ' sel' : ''}" data-frets="${k}" title="クリックでこの形を表示">${my ? '<span class="star" aria-label="自分の形">★</span>' : ''}${tools}${diagramSVG(v, chord)}<div class="cap">${caption(v)}</div></button>`;
+      }).join('') + (canEdit ? `<button type="button" class="card add" data-new="1" aria-label="押さえ方を作る" title="押さえ方を作る">${ICON.plus}</button>` : '') + '</div>';
     } else {
       body = '<div class="none">押さえ方が見つかりませんでした</div>';
     }
@@ -671,6 +776,26 @@
 
   tip.addEventListener('click', (e) => {
     if (!current) return;
+    if (current.edit) {
+      const b = e.target.closest('[data-ed], [data-pos]');
+      if (!b) { const sc = e.target.closest('[data-scope]'); if (!sc) return; }
+      else {
+        if (b.dataset.pos) { shiftBase(Number(b.dataset.pos)); return; }
+        if (b.dataset.ed === 'cancel') { endEdit(); return; }
+        if (b.dataset.ed === 'ok') { saveEdit(b); return; }
+        return;
+      }
+    }
+    const ed = e.target.closest('[data-edit]');
+    if (ed) { startEdit(ed.dataset.edit); return; }
+    const del = e.target.closest('[data-del]');
+    if (del) {
+      const r = resolve(current.name, current.occ);
+      if (r) saveMy(r.chord.name, myList(r.chord.name).filter((k) => k !== del.dataset.del));
+      render();
+      return;
+    }
+    if (e.target.closest('[data-new]')) { startEdit(null); return; }
     const scopeBtn = e.target.closest('[data-scope]');
     if (scopeBtn && !scopeBtn.disabled) {
       pickScope = scopeBtn.dataset.scope;
@@ -685,11 +810,241 @@
       return;
     }
     const card = e.target.closest('.card');
-    if (card) {
+    if (card && !current.edit) {
       savePick(current.name, current.occ, card.dataset.frets, current.scope || 'always');
       render();
     }
   });
+
+  // ---------- 押さえ方エディタ ----------
+  // 指板のマス: 点を置く・動かす／置いた点をもう一度: 外す／上の ○×: 開放 ⇄ 弾かない
+  // ▲▼・ホイール: ポジション移動／同じフレットを横になぞる: セーハ
+  const ICON = {
+    pen: '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M10.6 2.6l2.8 2.8L6 12.8 2.6 13.4l.6-3.4z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+    trash: '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    plus: '<svg viewBox="0 0 16 16" width="22" height="22" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+    up: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    down: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    x: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+    ok: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3.2 8.4l3 3 6.6-6.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  };
+  const NOTE_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+  const ED_ROWS = 5, ED_MAXBASE = 15;
+  const editing = () => !!(current && current.edit);
+  const fitBase = (fr) => {
+    const p = fr.filter((f) => f > 0);
+    if (!p.length) return 1;
+    return Math.max(...p) <= ED_ROWS ? 1 : Math.min(Math.min(...p), ED_MAXBASE);
+  };
+  const keyOfFrets = (fr) => fr.map((f) => (f < 0 ? 'x' : f)).join(',');
+
+  function startEdit(fromKey) {
+    const r = resolve(current.name, current.occ);
+    if (!r) return;
+    const fr = fromKey ? fromKey.split(',').map((x) => (x === 'x' ? -1 : parseInt(x, 10))) : [-1, -1, -1, -1, -1, -1];
+    current.edit = { frets: fr, base: fitBase(fr), from: fromKey, wasMine: !!fromKey && myList(r.chord.name).includes(fromKey) };
+    cancelHide(); cancelSwitch();
+    render();
+    keepTipOnScreen();
+  }
+  function endEdit() {
+    if (!current) return;
+    current.edit = null;
+    render();
+    keepTipOnScreen();
+  }
+  function saveEdit(btn) {
+    const ed = current.edit;
+    if (!ed.frets.some((f) => f >= 0)) { btn.classList.remove('shake'); void btn.offsetWidth; btn.classList.add('shake'); return; }
+    const r = resolve(current.name, current.occ);
+    if (!r) return;
+    const n = r.chord.name;
+    const key = keyOfFrets(ed.frets);
+    // 自動の候補にない形なら「自分の形」に足す（★）。★を直したときは元の★と入れ替える
+    const pool = vGet(r.chord, PLAN_POOL);
+    const generated = new Set(pool ? pool.voicings.map(vKey) : []);
+    let mine = myList(n).slice();
+    if (ed.wasMine && ed.from !== key) mine = mine.filter((k) => k !== ed.from);
+    if (!generated.has(key) && !mine.includes(key)) mine.unshift(key);
+    saveMy(n, mine);
+    current.edit = null;
+    savePick(current.name, current.occ, key, current.scope || 'always'); // ここで一覧も描き直す
+    render();
+    keepTipOnScreen();
+  }
+  function shiftBase(d) {
+    const ed = current.edit;
+    const b = Math.max(1, Math.min(ED_MAXBASE, ed.base + d));
+    if (b === ed.base) return;
+    ed.base = b;
+    paintEditor();
+  }
+  function keepTipOnScreen() {
+    if (tip.hidden) return;
+    const r = tip.getBoundingClientRect(), m = 8;
+    const x = Math.max(m, Math.min(r.left, innerWidth - m - r.width));
+    const y = Math.max(m, Math.min(r.top, innerHeight - m - r.height));
+    tip.style.left = `${Math.round(x)}px`;
+    tip.style.top = `${Math.round(y)}px`;
+  }
+
+  function editorTones(chord) {
+    const fr = current.edit.frets;
+    const pcs = new Set(fr.map((f, s) => (f >= 0 ? (G.TUNING[s] + f) % 12 : -1)).filter((p) => p >= 0));
+    const allowed = new Set(chord.tones.map((t) => t.pc).concat([chord.bass]));
+    const warn = '<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true" style="vertical-align:-1px"><path d="M8 2.5l6 11H2z M8 6.5v3.5 M8 11.8v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> ';
+    let h = chord.tones.map((t) => {
+      const has = pcs.has(t.pc);
+      const miss = !has && t.essential;
+      return `<span class="tone${t.label === 'R' ? ' root' : ''}${miss ? ' miss' : ''}${!has && !miss ? ' opt' : ''}">${miss ? warn : ''}<b>${chord.names[t.pc]}</b> ${t.label}</span>`;
+    }).join('');
+    [...pcs].filter((p) => !allowed.has(p)).forEach((p) => { h += `<span class="tone out">${warn}<b>${NOTE_NAMES[p]}</b></span>`; });
+    return h;
+  }
+
+  function editBoardSVG(chord) {
+    const { frets, base } = current.edit;
+    const W = 190, H = 224, left = 38, sp = 26, top = 46, rowH = 34, rows = ED_ROWS;
+    const ink = DARK ? '#e9ebef' : '#1b1d22';
+    const line = DARK ? '#6b7180' : '#9aa0ab';
+    const faint = DARK ? '#4a4f5a' : '#c9cdd5';
+    const warnCol = DARK ? '#f2c75c' : '#d08b00';
+    const rootCol = DARK ? '#ff7a63' : '#d23b24';
+    const paper = DARK ? '#1f2229' : '#ffffff';
+    const sx = (s) => left + s * sp;
+    const fy = (f) => top + (f - base + 0.5) * rowH;
+    const dm = pcDegMap(chord);
+    const allowed = new Set(chord.tones.map((t) => t.pc).concat([chord.bass]));
+    const ghostOp = Math.max(0.22, Math.min(1, ghostA / 100 + 0.08 + (DARK ? 0.05 : 0)));
+    const nameOfPc = (pc) => (allowed.has(pc) && chord.names[pc]) || NOTE_NAMES[pc];
+    const v = G.voicingFromFrets(chord, keyOfFrets(frets), { free: true });
+    let o = `<svg class="board" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+    // フレット番号（今いる位置は濃く）
+    for (let r = 0; r < rows; r++) {
+      o += `<text x="${left - 16}" y="${top + (r + 0.5) * rowH + 4}" font-size="${r === 0 ? 12 : 10}" text-anchor="end" fill="${r === 0 ? ink : line}" font-weight="${r === 0 ? 700 : 400}">${base + r}</text>`;
+    }
+    for (let r = 0; r <= rows; r++) {
+      const nut = r === 0 && base === 1;
+      o += `<line x1="${sx(0)}" y1="${top + r * rowH}" x2="${sx(5)}" y2="${top + r * rowH}" stroke="${nut ? ink : line}" stroke-width="${nut ? 4 : 1}" stroke-linecap="round"/>`;
+    }
+    for (let s = 0; s < 6; s++) o += `<line x1="${sx(s)}" y1="${top}" x2="${sx(s)}" y2="${top + rows * rowH}" stroke="${line}" stroke-width="${1 + (5 - s) * 0.15}"/>`;
+    // 薄い丸: 押さえていない場所にある構成音（度数の色）
+    for (let s = 0; s < 6; s++) {
+      for (let f = base; f < base + rows; f++) {
+        if (frets[s] === f) continue;
+        const pc = (G.TUNING[s] + f) % 12;
+        const d = pc === chord.root ? 'R' : dm[pc];
+        if (d) o += `<circle cx="${sx(s)}" cy="${fy(f)}" r="8" fill="${DEG_COL[d]}" fill-opacity="${ghostOp}"/>`;
+      }
+      // 開放弦が構成音なら、上にも薄い丸
+      if (frets[s] !== 0) {
+        const pc = G.TUNING[s] % 12;
+        const d = pc === chord.root ? 'R' : dm[pc];
+        if (d) o += `<circle cx="${sx(s)}" cy="${top - 18}" r="7" fill="none" stroke="${DEG_COL[d]}" stroke-opacity="${Math.min(1, ghostOp + 0.25)}" stroke-width="1.6"/>`;
+      }
+    }
+    // セーハ
+    if (v && v.barre && v.barre.to > v.barre.from && v.barre.fret >= base && v.barre.fret < base + rows) {
+      const y = fy(v.barre.fret);
+      o += `<rect x="${sx(v.barre.from) - 9}" y="${y - 9}" width="${sx(v.barre.to) - sx(v.barre.from) + 18}" height="18" rx="9" fill="${ink}" fill-opacity="0.85"/>`;
+    }
+    frets.forEach((f, s) => {
+      const x = sx(s);
+      const pc = f >= 0 ? (G.TUNING[s] + f) % 12 : -1;
+      const ok = pc >= 0 && allowed.has(pc);
+      const isRoot = pc === chord.root;
+      const col = ok ? dotColor(pc, chord, ink, rootCol, dm) : warnCol;
+      if (f < 0) {
+        if (!(G.TUNING[s] % 12 === chord.root || dm[G.TUNING[s] % 12])) o += `<path d="M${x - 5} ${top - 23} l10 10 M${x + 5} ${top - 23} l-10 10" stroke="${line}" stroke-width="1.8" stroke-linecap="round"/>`;
+        else o += `<path d="M${x - 4} ${top - 22} l8 8 M${x + 4} ${top - 22} l-8 8" stroke="${line}" stroke-width="1.6" stroke-linecap="round"/>`;
+      } else if (f === 0) {
+        o += `<circle cx="${x}" cy="${top - 18}" r="7" fill="none" stroke="${col}" stroke-width="2.2"${ok ? '' : ' stroke-dasharray="3 2"'}/>`;
+      } else if (f < base || f >= base + rows) {
+        // 見えている範囲の外に点がある（▲▼で動かすと見える）
+        const up = f < base;
+        const y = up ? top + 7 : top + rows * rowH - 7;
+        o += `<path d="M${x - 5} ${y + (up ? 3 : -3)} l5 ${up ? -6 : 6} l5 ${up ? 6 : -6}z" fill="${col}"/>`;
+      } else {
+        const inBarre = v && v.barre && f === v.barre.fret && s >= v.barre.from && s <= v.barre.to;
+        if (ok) {
+          if (!inBarre || isRoot || (degColor && col !== ink)) o += `<circle cx="${x}" cy="${fy(f)}" r="${inBarre && !isRoot ? 7.5 : 10.5}" fill="${col}"/>`;
+          o += `<text x="${x}" y="${fy(f) + 3.8}" font-size="10.5" text-anchor="middle" fill="${inBarre && !isRoot && !(degColor && col !== ink) ? paper : '#ffffff'}" font-weight="700">${esc(nameOfPc(pc))}</text>`;
+        } else {
+          o += `<circle cx="${x}" cy="${fy(f)}" r="10" fill="${paper}" stroke="${warnCol}" stroke-width="2.2" stroke-dasharray="3.5 2.2"/>`;
+          o += `<text x="${x}" y="${fy(f) + 3.8}" font-size="10" text-anchor="middle" fill="${warnCol}" font-weight="700">${esc(nameOfPc(pc))}</text>`;
+        }
+      }
+    });
+    // 押せる場所（透明）
+    for (let s = 0; s < 6; s++) {
+      o += `<rect data-top="${s}" x="${sx(s) - sp / 2}" y="${top - 34}" width="${sp}" height="32" fill="transparent"/>`;
+      for (let r = 0; r < rows; r++) o += `<rect data-s="${s}" data-f="${base + r}" x="${sx(s) - sp / 2}" y="${top + r * rowH}" width="${sp}" height="${rowH}" fill="transparent"/>`;
+    }
+    return o + '</svg>';
+  }
+
+  function editorHTML(chord) {
+    return `<div class="ed">
+      <div class="edrow">
+        <div class="edpos">
+          <button type="button" class="ib" data-pos="-1" aria-label="ポジションを下げる（ヘッド側へ）" title="ヘッド側へ（ホイールでも動きます）">${ICON.up}</button>
+          <button type="button" class="ib" data-pos="1" aria-label="ポジションを上げる（ボディ側へ）" title="ボディ側へ（ホイールでも動きます）">${ICON.down}</button>
+        </div>
+        ${editBoardSVG(chord)}
+      </div>
+      <div class="edfoot">
+        <span class="tones">${editorTones(chord)}</span>
+        <button type="button" class="ib" data-ed="cancel" aria-label="やめる" title="やめる（Esc）">${ICON.x}</button>
+        <button type="button" class="ib ok" data-ed="ok" aria-label="この形を保存" title="この形を保存">${ICON.ok}</button>
+      </div>
+    </div>`;
+  }
+  function paintEditor() {
+    const r = resolve(current.name, current.occ);
+    if (!r) return;
+    const b = tip.querySelector('.board');
+    if (b) b.outerHTML = editBoardSVG(r.chord);
+    const t = tip.querySelector('.edfoot .tones');
+    if (t) t.innerHTML = editorTones(r.chord);
+  }
+
+  // 指板の操作
+  let edDrag = null; // 横になぞってセーハにするときのフレット
+  const cellAt = (el) => {
+    if (!el || !el.getAttribute) return null;
+    if (el.getAttribute('data-top') !== null) return { s: Number(el.getAttribute('data-top')), top: true };
+    if (el.getAttribute('data-s') !== null) return { s: Number(el.getAttribute('data-s')), f: Number(el.getAttribute('data-f')) };
+    return null;
+  };
+  tip.addEventListener('pointerdown', (e) => {
+    if (!editing() || e.button !== 0) return;
+    const c = cellAt(e.target);
+    if (!c) return;
+    e.preventDefault();
+    const fr = current.edit.frets;
+    if (c.top) fr[c.s] = fr[c.s] === 0 ? -1 : 0;
+    else if (fr[c.s] === c.f) { fr[c.s] = -1; edDrag = null; }
+    else { fr[c.s] = c.f; edDrag = c.f; }
+    paintEditor();
+  });
+  tip.addEventListener('pointermove', (e) => {
+    if (edDrag === null || !editing() || !(e.buttons & 1)) return;
+    const c = cellAt(shadow.elementFromPoint(e.clientX, e.clientY));
+    if (!c || c.top || c.f !== edDrag || current.edit.frets[c.s] === edDrag) return;
+    current.edit.frets[c.s] = edDrag;
+    paintEditor();
+  });
+  addEventListener('pointerup', () => { edDrag = null; }, true);
+  tip.addEventListener('wheel', (e) => {
+    if (!editing() || !e.target.closest('.board, .edpos')) return;
+    e.preventDefault();
+    e.stopPropagation(); // ChordTube に渡さない（自動スクロールが止まらないように）
+    if (Math.abs(e.deltaY) < 1) return;
+    shiftBase(e.deltaY > 0 ? 1 : -1);
+  }, { passive: false });
+  addEventListener('keydown', (e) => {
+    if (editing() && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); endEdit(); }
+  }, true);
 
   // ---------- 表示制御 ----------
   let shownKey = null;
@@ -745,7 +1100,7 @@
   }
   let hideTimer = 0;
   function scheduleHide(x, y) {
-    if (tip.hidden) return;
+    if (tip.hidden || editing()) return; // 作っている間は消さない（✓ か ✕ で閉じる）
     let wait = 90;
     if (anchorRect && typeof x === 'number') {
       // コードと一覧の「すき間」（＝一覧へ移動中）にいるときだけ少し待つ
@@ -840,6 +1195,7 @@
       ticking = false;
       if (!enabled || !lastEvt) return;
       if (!isSongPage()) { hide(); return; }
+      if (editing()) return; // 作っている間は、ほかのコードに切り替えない
       // ツールチップの上にいる間は出したまま（クリックで選べるように）
       if (!tip.hidden && lastEvt.composedPath && lastEvt.composedPath().includes(tip)) { cancelHide(); cancelSwitch(); return; }
       const hit = chordAt(lastEvt.clientX, lastEvt.clientY, lastEvt.target);
@@ -856,10 +1212,10 @@
   document.addEventListener('mouseout', (e) => { if (!e.relatedTarget) scheduleHide(); }, true);
   // ページがスクロールしても（再生中の自動スクロールなど）、一覧の上にマウスがあれば消さない
   addEventListener('scroll', () => {
-    if (tip.hidden || tip.matches(':hover')) return;
+    if (tip.hidden || tip.matches(':hover') || editing()) return;
     hide();
   }, { passive: true, capture: true });
-  addEventListener('blur', hide);
+  addEventListener('blur', () => { if (!editing()) hide(); });
 
   // ---------- 小節の中の押さえ方の図 ----------
   const pageStyle = document.createElement('style');

@@ -101,3 +101,6 @@ $('resetView').addEventListener('click', () => {
   Object.keys(ranges).forEach((k) => { o[k] = ranges[k].def; $(k).value = String(o[k]); showRange(k); });
   chrome.storage.sync.set(o);
 });
+
+// バックアップの画面（別のタブで開く）
+$('backup').addEventListener('click', () => chrome.runtime.openOptionsPage());

@@ -27,6 +27,7 @@
   const guard = (e) => {
     if (!following()) return;
     if (e.target && e.target.closest && e.target.closest('[data-player-bar]')) return;
+    if (e.target && e.target.closest && e.target.closest('[data-ct-guitar]')) return; // 拡張の一覧・エディタの上（ホイールでポジション移動）
     e.stopImmediatePropagation();
   };
   window.addEventListener('wheel', guard, { capture: true, passive: true });
