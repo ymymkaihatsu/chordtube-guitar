@@ -1,0 +1,68 @@
+{
+  "manifest_version": 3,
+  "name": "コードフォーム表示 for ChordTube",
+  "short_name": "コードフォーム表示",
+  "version": "1.12.0",
+  "description": "ChordTube（非公式）用。コードにマウスを乗せるとギター・ピアノの押さえ方を表示。移調（動画の音も）、カポ・半音下げ表示、自動スクロール固定など。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "action": {
+    "default_title": "コードフォーム表示 for ChordTube",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chordtube.net/*",
+        "https://*.chordtube.net/*",
+        "https://chord.tube/*",
+        "https://*.chord.tube/*"
+      ],
+      "js": [
+        "chords.js",
+        "piano.js",
+        "content.js",
+        "scrolllock.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://chordtube.net/*",
+        "https://*.chordtube.net/*",
+        "https://chord.tube/*",
+        "https://*.chord.tube/*"
+      ],
+      "js": [
+        "follow-main.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.youtube.com/embed/*",
+        "https://www.youtube-nocookie.com/embed/*"
+      ],
+      "js": [
+        "signalsmith-core.js",
+        "ytpitch.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  }
+}
