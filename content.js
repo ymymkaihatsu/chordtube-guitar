@@ -7,6 +7,7 @@
   'use strict';
   const G = window.CTGuitar;
   const P = window.CTPiano;
+  const U = window.CTUke;
   if (!G || window.__ctGuitarLoaded) return;
   window.__ctGuitarLoaded = true;
 
@@ -15,7 +16,11 @@
   let inbar = true;             // 小節の中に図を出す
   let pickScope = 'always';     // 選んだ形を使う範囲: 'spot'（この箇所だけ）/ 'song'（この曲）/ 'always'（いつも）
   let degColor = false;         // 度数の色分け（試験中）
-  let instrument = 'guitar';    // 'guitar' / 'piano'（ピアノの鍵盤で表示）
+  let simpleT = false;          // テンションを省略して表示（ギター・ウクレレ）
+  let instrument = 'guitar';    // 'guitar' / 'ukulele'（High-G）/ 'piano'（ピアノの鍵盤で表示）
+  let gtrOrient = 'v';          // ギターの図の向き: 'v' 縦（ヘッドが上）/ 'h' 横（左回転: ヘッドが左・1弦が上）/ 'hr' 横（右回転: ヘッドが右・6弦が上）
+  let pnoOrient = 'h';          // ピアノの鍵盤の向き: 'h' 横（低い音が左）/ 'v' 縦（左回転: 低い音が下）/ 'vr' 縦（右回転: 低い音が上）
+  let lefty = false;            // 左利き: 弦楽器の図を左右反転
   // 表示の調整（拡張機能のパネルのスライダー）
   let ghostA = 17;              // 薄い点の濃さ（%）
   let dotTint = 45;             // 押さえる点の色の強さ（%）
@@ -43,11 +48,29 @@
   const isSongPage = () => !!videoId();
   const normName = (name) => { const c = G.parseChord(name); return c ? c.name : null; };
   const isPiano = () => instrument === 'piano' && !!P;
-  const sfx = () => (isPiano() ? 'p' : few ? 'f' : '');
-  // 楽器ごとの押さえ方（ギター / ピアノ）
-  const vGet = (input, n) => (isPiano() ? P.getVoicings(input, n) : G.getVoicings(input, n, { barre, few }));
+  const isUke = () => instrument === 'ukulele' && !!U;
+  // 弦楽器の押さえ方の作り手（ギター 6弦 / ウクレレ 4弦）
+  // ドロップチューニング（ギターだけ。6弦を全音下げ。曲ごとに覚える: drop:曲ID）
+  const dropKey = () => `drop:${pinsVideo}`;
+  const dropNow = () => !isUke() && !isPiano() && !!(pinsVideo && local[dropKey()]);
+  const GX = () => (dropNow() ? G.drop : G);
+  const FX = () => (isUke() ? U : GX());
+  const NS = () => FX().TUNING.length;
+  // 保存キーの印: p = ピアノ、u = ウクレレ、f = ギターの「少ない音」モード
+  //   d = ドロップチューニング（f と組み合わせて fd）
+  const sfx = () => (isPiano() ? 'p' : isUke() ? 'u' : (few ? 'f' : '') + (dropNow() ? 'd' : ''));
+  // ドロップの作り手から来た形には印を付ける（図を描くときの調弦がわかるように）
+  const markDrop = (v) => { if (v && dropNow()) v.drop = true; return v; };
+  // 楽器ごとの押さえ方（ギター / ウクレレ / ピアノ）。ウクレレにモード（ロー・セーハ・パワー）はない
+  const vGet = (input, n) => {
+    if (isPiano()) return P.getVoicings(input, n);
+    if (isUke()) return U.getVoicings(input, n);
+    const r = GX().getVoicings(input, n, { barre, few });
+    if (r) r.voicings.forEach(markDrop);
+    return r;
+  };
   // 自分で選んだ・作った形は、構成音のチェックをしない（free）
-  const vFrom = (chord, key) => (isPiano() ? P.fromKey(chord, key) : G.voicingFromFrets(chord, key, { anyBass: few, free: true }));
+  const vFrom = (chord, key) => (isPiano() ? P.fromKey(chord, key) : isUke() ? U.voicingFromFrets(chord, key, { free: true }) : markDrop(GX().voicingFromFrets(chord, key, { anyBass: few, free: true })));
   const vKey = (v) => (v.piano ? P.keyOf(v) : G.fretsKey(v));
   const prefKey = (n) => `vp${sfx()}:${n}`;
   const songKey = () => `song${sfx()}:${pinsVideo}`;
@@ -59,12 +82,20 @@
   const CAPO_MAX = 9, TUNE_MIN = -3;
   const capoNow = () => (pinsVideo && Number(local[capoKey()])) || 0;
   const tuneNow = () => (pinsVideo && Number(local[tuneKey()])) || 0;
-  const shiftNow = () => (isPiano() || !isSongPage() ? 0 : G.shapeShift(capoNow(), tuneNow()));
-  // ページのコード名（実音）→ 押さえる形のコード名
-  const toShape = (name) => G.transposeName(name, shiftNow());
+  // ピアノ（キーボード）のトランスポーズ（曲ごとに覚える）。+2 なら、2半音下の形を押さえると元の音が鳴る
+  const ktrKey = () => `ktr:${pinsVideo}`;
+  const KTR_MIN = -6, KTR_MAX = 6;
+  const ktrNow = () => (pinsVideo && Number(local[ktrKey()])) || 0;
+  const fmtKtr = (t) => (t > 0 ? `+${t}` : String(t));
+  const shiftNow = () => (!isSongPage() ? 0 : isPiano() ? -ktrNow() : G.shapeShift(capoNow(), tuneNow()));
+  // テンション省略が効いているか（ピアノはテンションもそのまま押さえられるので対象外）
+  const simpOn = () => simpleT && !isPiano();
+  // ページのコード名（実音）→ 押さえる形のコード名（ずらす・テンションを外す）
+  const shapeOf = (name, d) => { const n = G.transposeName(name, d); return simpOn() ? G.simplifyName(n) : n; };
+  const toShape = (name) => shapeOf(name, shiftNow());
   // 自分の形（★）: コード名ごとに、作った押さえ方を覚える（どの曲でも候補の先頭に出す。ギターだけ）
   let myForms = {};
-  const myKey = (n) => `my:${n}`;
+  const myKey = (n) => `my${isUke() ? 'u' : dropNow() ? 'd' : ''}:${n}`;
   const myList = (n) => (Array.isArray(myForms[myKey(n)]) ? myForms[myKey(n)] : []);
   function saveMy(n, list) {
     const k = myKey(n);
@@ -103,19 +134,24 @@
       pickScope = all.pickScope ?? 'always';
       smooth = all.smooth ?? true;
       degColor = all.degColor ?? false;
+      simpleT = !!all.simpleT;
+      document.documentElement.dataset.ctChordLag = String(all.chordLag ?? 0);
       instrument = all.instrument || 'guitar';
+      gtrOrient = ['h', 'hr'].includes(all.gtrOrient) ? all.gtrOrient : 'v';
+      pnoOrient = ['v', 'vr'].includes(all.pnoOrient) ? all.pnoOrient : 'h';
+      lefty = !!all.lefty;
       ghostA = all.ghostA ?? 17; dotTint = all.dotTint ?? 45;
       layWidth = all.layWidth ?? 0; rowH = all.rowH ?? 92; nameScale = all.nameScale ?? 100; miniScale = all.miniScale ?? 100;
       prefs = {};
-      Object.keys(all).forEach((k) => { if (/^vp[fp]?:/.test(k)) prefs[k] = all[k]; if (/^my:/.test(k)) myForms[k] = all[k]; });
+      Object.keys(all).forEach((k) => { if (/^vp[a-z]{0,2}:/.test(k)) prefs[k] = all[k]; if (/^my[a-z]?:/.test(k)) myForms[k] = all[k]; });
       applyMode();
       refreshAll();
       // 同期に入りきらず、この PC の中に控えた分も読む
       chrome.storage.local.get(null, (lv) => {
         let any = false;
         Object.keys(lv || {}).forEach((k) => {
-          if (/^vp[fp]?:/.test(k)) { prefs[k] = lv[k]; any = true; }
-          if (/^my:/.test(k)) { myForms[k] = lv[k]; any = true; }
+          if (/^vp[a-z]{0,2}:/.test(k)) { prefs[k] = lv[k]; any = true; }
+          if (/^my[a-z]?:/.test(k)) { myForms[k] = lv[k]; any = true; }
         });
         if (any) refreshAll();
       });
@@ -128,7 +164,12 @@
       if (ch.pickScope) pickScope = ch.pickScope.newValue;
       if (ch.smooth) smooth = ch.smooth.newValue ?? true;
       if (ch.degColor) degColor = !!ch.degColor.newValue;
+      if (ch.simpleT) simpleT = !!ch.simpleT.newValue;
+      if (ch.chordLag) document.documentElement.dataset.ctChordLag = String(ch.chordLag.newValue ?? 0);
       if (ch.instrument) instrument = ch.instrument.newValue || 'guitar';
+      if (ch.gtrOrient) gtrOrient = ['h', 'hr'].includes(ch.gtrOrient.newValue) ? ch.gtrOrient.newValue : 'v';
+      if (ch.pnoOrient) pnoOrient = ['v', 'vr'].includes(ch.pnoOrient.newValue) ? ch.pnoOrient.newValue : 'h';
+      if (ch.lefty) lefty = !!ch.lefty.newValue;
       ['ghostA', 'dotTint', 'layWidth', 'rowH', 'nameScale', 'miniScale'].forEach((k) => {
         if (ch[k] && area === 'sync') {
           const v = Number(ch[k].newValue);
@@ -138,11 +179,11 @@
         }
       });
       Object.keys(ch).forEach((k) => {
-        if (area === 'sync' && /^vp[fp]?:/.test(k)) { if (ch[k].newValue) prefs[k] = ch[k].newValue; else delete prefs[k]; }
-        if (area === 'sync' && /^my:/.test(k)) { if (ch[k].newValue) myForms[k] = ch[k].newValue; else delete myForms[k]; }
+        if (area === 'sync' && /^vp[a-z]{0,2}:/.test(k)) { if (ch[k].newValue) prefs[k] = ch[k].newValue; else delete prefs[k]; }
+        if (area === 'sync' && /^my[a-z]?:/.test(k)) { if (ch[k].newValue) myForms[k] = ch[k].newValue; else delete myForms[k]; }
         // この PC の中に控えた分（同期の容量を超えたとき）。消えたときは同期のほうに移った・消したとき
-        if (area === 'local' && /^(vp[fp]?|my):/.test(k) && ch[k].newValue !== undefined) {
-          if (k.startsWith('my:')) myForms[k] = ch[k].newValue; else prefs[k] = ch[k].newValue;
+        if (area === 'local' && /^(vp[a-z]{0,2}|my[a-z]?):/.test(k) && ch[k].newValue !== undefined) {
+          if (k.startsWith('my')) myForms[k] = ch[k].newValue; else prefs[k] = ch[k].newValue;
         }
         if (area === 'local' && pinsVideo && k.endsWith(':' + pinsVideo)) {
           if (ch[k].newValue === undefined) delete local[k]; else local[k] = ch[k].newValue;
@@ -161,7 +202,7 @@
     local = {};
     applyMode();
     if (!vid) return;
-    const keys = [`pin:${vid}`, `pinf:${vid}`, `pinp:${vid}`, `song:${vid}`, `songf:${vid}`, `songp:${vid}`, `mode:${vid}`, `capo:${vid}`, `tune:${vid}`];
+    const keys = [`pin:${vid}`, `pinf:${vid}`, `pinp:${vid}`, `pinu:${vid}`, `pind:${vid}`, `pinfd:${vid}`, `song:${vid}`, `songf:${vid}`, `songp:${vid}`, `songu:${vid}`, `songd:${vid}`, `songfd:${vid}`, `mode:${vid}`, `capo:${vid}`, `tune:${vid}`, `drop:${vid}`, `ktr:${vid}`];
     try {
       chrome.storage.local.get(keys, (v) => {
         if (pinsVideo !== vid) return;
@@ -198,6 +239,19 @@
   }
   const setCapo = (v) => setLocalNum(capoKey(), Math.max(0, Math.min(CAPO_MAX, v)));
   const setTune = (v) => setLocalNum(tuneKey(), Math.max(TUNE_MIN, Math.min(0, v)));
+  const setKtr = (v) => setLocalNum(ktrKey(), Math.max(KTR_MIN, Math.min(KTR_MAX, v)));
+  // 調弦の一覧から選んだとき: 'd0'〜'd-3' はドロップ（Drop D / C# / C / B）、数字はふつうの下げ
+  function setTuning(val) {
+    const drop = /^d/.test(String(val));
+    const t = Number(String(val).replace(/^d/, '')) || 0;
+    if (pinsVideo) {
+      try {
+        if (drop) { local[dropKey()] = true; chrome.storage.local.set({ [dropKey()]: true }); }
+        else { delete local[dropKey()]; chrome.storage.local.remove(dropKey()); }
+      } catch (e) { /* noop */ }
+    }
+    setTune(t); // ここで描き直す
+  }
 
   // ---------- どの押さえ方を表示するか ----------
   // 優先順位: この箇所で選んだ形 → この曲の形 → いつもの形 → 自動（一番上の候補）
@@ -247,7 +301,12 @@
   const PLAN_POOL = 10;
   let plan = new Map();   // occ → { n: コード名, k: 形 }
   let planSig = '';
-  const lowNote = (v) => { for (let s = 0; s < 6; s++) if (v.frets[s] >= 0) return G.TUNING[s] + v.frets[s]; return 0; };
+  const lowNote = (v) => {
+    const T = v.uke ? U.TUNING : v.drop ? G.drop.TUNING : G.TUNING;
+    let low = 999;
+    v.frets.forEach((f, s) => { if (f >= 0 && T[s] + f < low) low = T[s] + f; });
+    return low === 999 ? 0 : low;
+  };
   function handPos(v) {
     const fr = v.frets.filter((f) => f > 0);
     if (!fr.length) return 0;
@@ -279,7 +338,7 @@
       const best = vs[0].score;
       return { it, ch: r.chord, ns: vs.filter((v) => v.score <= best + 4).map((v) => ({ v, c: v.score - best })) };
     });
-    const sig = [smooth, count, currentMode(), instrument].concat(nodes.map((nd) => (nd ? nd.it.occ + '=' + nd.ch.name + (nd.ns.length === 1 ? ':' + vKey(nd.ns[0].v) : '') : '-'))).join('|');
+    const sig = [smooth, count, currentMode(), instrument, dropNow()].concat(nodes.map((nd) => (nd ? nd.it.occ + '=' + nd.ch.name + (nd.ns.length === 1 ? ':' + vKey(nd.ns[0].v) : '') : '-'))).join('|');
     if (sig === planSig) return false;
     planSig = sig;
     const next = new Map();
@@ -501,10 +560,51 @@
     return mixHex(ink, DEG_COL[dm[pc]], Math.min(1, dotTint / 100 + (DARK ? 0.1 : 0)));
   }
 
+  // ---------- 図の向き ----------
+  // 図はいつも「縦」（ギター: ヘッドが上・6弦が左／ピアノ: 低い音が左の横長）で描き、
+  // 左利きなら左右反転、向きに合わせて -90°（左回転）か 90°（右回転）回す。
+  // 文字は回さず、回したあとの位置に置き直す（O.text）。
+  const ORI = {
+    gtr: () => ({ rot: gtrOrient === 'h' ? -90 : gtrOrient === 'hr' ? 90 : 0, mirror: lefty }),
+    pno: () => ({ rot: pnoOrient === 'v' ? -90 : pnoOrient === 'vr' ? 90 : 0, mirror: false }),
+  };
+  const r1 = (n) => Math.round(n * 10) / 10;
+  // W, H: 縦で描いたときの大きさ。rw, rh: 回したときの画面の大きさ（省略時は H × W）
+  function orient(o, W, H, rw, rh) {
+    const RW = rw || H, RH = rh || W;
+    const pt = (x, y) => {
+      const m = o.mirror ? W - x : x;
+      return o.rot === -90 ? [y, W - m] : o.rot === 90 ? [RW - y, m] : [m, y];
+    };
+    const dir = (dx, dy) => {
+      if (o.mirror) dx = -dx;
+      return o.rot === -90 ? [dy, -dx] : o.rot === 90 ? [-dy, dx] : [dx, dy];
+    };
+    // (x, y) の点から (dx, dy) の向き（外側）へ文字を置く。dx = dy = 0 は点の真ん中
+    const text = (x, y, dx, dy, fs, attrs, content) => {
+      const [X, Y] = pt(x, y);
+      const [ux, uy] = dir(dx, dy);
+      const anchor = ux < -0.5 ? 'end' : ux > 0.5 ? 'start' : 'middle';
+      const by = uy > 0.5 ? Y + fs * 0.85 : uy < -0.5 ? Y : Y + fs * 0.36;
+      return `<text x="${r1(X)}" y="${r1(by)}" font-size="${fs}" text-anchor="${anchor}" ${attrs}>${content}</text>`;
+    };
+    const wrap = (shapes, texts, attrs = '') => {
+      let g = shapes;
+      if (o.mirror) g = `<g transform="translate(${W} 0) scale(-1 1)">${g}</g>`;
+      if (o.rot === -90) g = `<g transform="translate(0 ${W}) rotate(-90)">${g}</g>`;
+      else if (o.rot === 90) g = `<g transform="translate(${RW} 0) rotate(90)">${g}</g>`;
+      const [w, h] = o.rot ? [RW, RH] : [W, H];
+      return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"${attrs}>${g}${texts}</svg>`;
+    };
+    return { pt, text, wrap, rot: o.rot, mirror: o.mirror };
+  }
+
   function diagramSVG(v, chord) {
     if (v.piano) return pianoSVG(v, chord, false);
     const W = 92, H = 132;
-    const left = 22, sp = 12.4, top = 26, rowH = 18, rows = 5;
+    // 弦の数（ギター 6 / ウクレレ 4）。図の真ん中にそろえる
+    const T = v.uke ? U.TUNING : v.drop ? G.drop.TUNING : G.TUNING, N = T.length;
+    const sp = N === 6 ? 12.4 : 15, left = 22 + (5 * 12.4 - (N - 1) * sp) / 2, top = 26, rowH = 18, rows = 5;
     const fretted = v.frets.filter((f) => f > 0);
     const maxF = fretted.length ? Math.max(...fretted) : 0;
     const minF = fretted.length ? Math.min(...fretted) : 0;
@@ -514,26 +614,27 @@
     const rootCol = DARK ? '#ff7a63' : '#d23b24';
     const sx = (s) => left + s * sp;
     const fy = (f) => top + (f - start + 0.5) * rowH;
-    const names = G.noteNamesOf(v, chord);
+    const names = (v.uke ? U : v.drop ? G.drop : G).noteNamesOf(v, chord);
     const dm = pcDegMap(chord);
-    let o = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+    let o = '', t = '';
     for (let r = 0; r <= rows; r++) {
       const y = top + r * rowH;
       const w = r === 0 && start === 1 ? 3.2 : 1;
-      o += `<line x1="${sx(0)}" y1="${y}" x2="${sx(5)}" y2="${y}" stroke="${r === 0 && start === 1 ? ink : line}" stroke-width="${w}" stroke-linecap="round"/>`;
+      o += `<line x1="${sx(0)}" y1="${y}" x2="${sx(N - 1)}" y2="${y}" stroke="${r === 0 && start === 1 ? ink : line}" stroke-width="${w}" stroke-linecap="round"/>`;
     }
-    for (let s = 0; s < 6; s++) {
-      o += `<line x1="${sx(s)}" y1="${top}" x2="${sx(s)}" y2="${top + rows * rowH}" stroke="${line}" stroke-width="${1 + (5 - s) * 0.12}"/>`;
+    for (let s = 0; s < N; s++) {
+      o += `<line x1="${sx(s)}" y1="${top}" x2="${sx(s)}" y2="${top + rows * rowH}" stroke="${line}" stroke-width="${1 + (N - 1 - s) * 0.12}"/>`;
     }
     // 一番低いフレットで押さえている段に、そのフレット番号（ローポジションでも出す）
-    if (minF > 0) o += `<text x="${left - 9}" y="${fy(minF) + 3.5}" font-size="10" text-anchor="end" fill="${ink}" font-weight="600">${minF}</text>`;
+    const O = orient(ORI.gtr(), W, H);
+    if (minF > 0) t += O.text(left - 9, fy(minF), -1, 0, 10, `fill="${ink}" font-weight="600"`, minF);
     // 薄い点: この図の範囲で、押さえていないところにある構成音（度数の色）
     if (degColor) {
-      for (let s = 0; s < 6; s++) {
+      for (let s = 0; s < N; s++) {
         for (let f = start; f < start + rows; f++) {
           if (v.frets[s] === f) continue;
           if (v.barre && f === v.barre.fret && s >= v.barre.from && s <= v.barre.to && v.frets[s] === f) continue;
-          const pc = (G.TUNING[s] + f) % 12;
+          const pc = (T[s] + f) % 12;
           const d = pc === chord.root ? 'R' : dm[pc];
           if (!d) continue;
           o += `<circle cx="${sx(s)}" cy="${fy(f)}" r="4.3" fill="${DEG_COL[d]}" fill-opacity="${Math.min(1, ghostA / 100 + (DARK ? 0.05 : 0))}"/>`;
@@ -546,7 +647,7 @@
     }
     v.frets.forEach((f, s) => {
       const x = sx(s);
-      const pc = f >= 0 ? (G.TUNING[s] + f) % 12 : -1;
+      const pc = f >= 0 ? (T[s] + f) % 12 : -1;
       const isRoot = pc === chord.root;
       const col = f >= 0 ? dotColor(pc, chord, ink, rootCol, dm) : ink;
       if (f < 0) {
@@ -560,17 +661,18 @@
       }
       if (names[s]) {
         const tc = isRoot ? rootCol : degColor && dm[pc] ? mixHex(line, DEG_COL[dm[pc]], 0.6) : line;
-        o += `<text x="${x}" y="${top + rows * rowH + 12}" font-size="7.6" text-anchor="middle" fill="${tc}" font-weight="${isRoot ? 700 : 500}">${names[s]}</text>`;
+        t += O.text(x, top + rows * rowH + 3.5, 0, 1, 7.6, `fill="${tc}" font-weight="${isRoot ? 700 : 500}"`, names[s]);
       }
     });
-    return o + '</svg>';
+    return O.wrap(o, t);
   }
 
   // 小節の中に出す小さい図（文字は開始フレットだけ）
   function miniSVG(v, chord) {
     if (v.piano) return pianoSVG(v, chord, true);
     const W = 52, H = 58;
-    const left = 15, sp = 6.8, top = 9, rowH = 9.4, rows = 5;
+    const T = v.uke ? U.TUNING : v.drop ? G.drop.TUNING : G.TUNING, N = T.length;
+    const sp = N === 6 ? 6.8 : 8.5, left = 15 + (5 * 6.8 - (N - 1) * sp) / 2, top = 9, rowH = 9.4, rows = 5;
     const fretted = v.frets.filter((f) => f > 0);
     const maxF = fretted.length ? Math.max(...fretted) : 0;
     const minF = fretted.length ? Math.min(...fretted) : 0;
@@ -580,14 +682,15 @@
     const rootCol = DARK ? '#ff7a63' : '#d23b24';
     const sx = (s) => left + s * sp;
     const fy = (f) => top + (f - start + 0.5) * rowH;
-    let o = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">`;
+    let o = '', t = '';
     for (let r = 0; r <= rows; r++) {
       const y = top + r * rowH;
       const nut = r === 0 && start === 1;
-      o += `<line x1="${sx(0)}" y1="${y}" x2="${sx(5)}" y2="${y}" stroke="${nut ? ink : line}" stroke-width="${nut ? 2 : 0.7}"/>`;
+      o += `<line x1="${sx(0)}" y1="${y}" x2="${sx(N - 1)}" y2="${y}" stroke="${nut ? ink : line}" stroke-width="${nut ? 2 : 0.7}"/>`;
     }
-    for (let s = 0; s < 6; s++) o += `<line x1="${sx(s)}" y1="${top}" x2="${sx(s)}" y2="${top + rows * rowH}" stroke="${line}" stroke-width="0.7"/>`;
-    if (minF > 0) o += `<text x="${left - 5}" y="${fy(minF) + 2.6}" font-size="7.5" text-anchor="end" fill="${ink}" font-weight="700" font-family="sans-serif">${minF}</text>`; // 一番低い押さえ位置のフレット番号
+    for (let s = 0; s < N; s++) o += `<line x1="${sx(s)}" y1="${top}" x2="${sx(s)}" y2="${top + rows * rowH}" stroke="${line}" stroke-width="0.7"/>`;
+    const O = orient(ORI.gtr(), W, H);
+    if (minF > 0) t += O.text(left - 5, fy(minF), -1, 0, 7.5, `fill="${ink}" font-weight="700" font-family="sans-serif"`, minF); // 一番低い押さえ位置のフレット番号
     if (v.barre && v.barre.to > v.barre.from) {
       const y = fy(v.barre.fret);
       o += `<rect x="${sx(v.barre.from) - 3}" y="${y - 3}" width="${sx(v.barre.to) - sx(v.barre.from) + 6}" height="6" rx="3" fill="${ink}"/>`;
@@ -595,7 +698,7 @@
     const dm = pcDegMap(chord);
     v.frets.forEach((f, s) => {
       const x = sx(s);
-      const pc = f >= 0 ? (G.TUNING[s] + f) % 12 : -1;
+      const pc = f >= 0 ? (T[s] + f) % 12 : -1;
       const isRoot = pc === chord.root;
       const col = f >= 0 ? dotColor(pc, chord, ink, rootCol, dm) : ink;
       if (f < 0) o += `<path d="M${x - 2} ${top - 7} l4 4 M${x + 2} ${top - 7} l-4 4" stroke="${line}" stroke-width="1" stroke-linecap="round"/>`;
@@ -606,7 +709,7 @@
         else if (degColor && col !== ink) o += `<circle cx="${x}" cy="${fy(f)}" r="2" fill="${col}"/>`;
       }
     });
-    return o + '</svg>';
+    return O.wrap(o, t, ' aria-hidden="true"');
   }
 
   // ---------- ピアノの鍵盤の図 ----------
@@ -653,7 +756,7 @@
       if (degColor && dm[pc]) return mixHex(DEG_COL[dm[pc]], DARK ? '#ffffff' : '#000000', Math.max(0, 0.25 - dotTint / 400));
       return DARK ? '#6aa3f0' : '#3f7fd6'; // 色分けオフ: 黒鍵と見分けやすい青
     };
-    let o = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"${mini ? ' aria-hidden="true"' : ''}>`;
+    let o = '', t = '';
     whites.forEach((n, i) => {
       const fill = pressed.has(n) ? keyCol(n) : whiteFill;
       o += `<rect x="${pad + i * ww}" y="${top}" width="${ww}" height="${wh}" rx="${mini ? 1 : 1.5}" fill="${fill}" stroke="${line}" stroke-width="${mini ? 0.6 : 0.8}"/>`;
@@ -666,15 +769,23 @@
     // 真ん中のド（C4）の目印
     if (!mini && whites.includes(60) && !pressed.has(60)) o += `<circle cx="${xOf(60)}" cy="${top + wh - 3.5}" r="1.1" fill="${line}"/>`;
     // 左手の鍵には「左」の字
+    const PO = ORI.pno();
+    // 縦向き: 一覧は鍵盤の横に音名（2列ぶん）、小節の中は鍵盤の下に左手の音名
+    const O = orient(PO, W, H, mini ? top + wh + 1 : top + wh + 32, mini ? W + 12 : W);
+    const rot = PO.rot;
     if (!mini) {
       const black = BLACK.has(v.lh % 12);
-      o += `<text x="${xOf(v.lh)}" y="${black ? top + bh - 3 : top + wh - 4}" font-size="${black ? 5.5 : 6.5}" text-anchor="middle" fill="#ffffff" font-weight="700">左</text>`;
+      const fs = black ? 5.5 : 6.5;
+      t += O.text(xOf(v.lh), black ? top + bh - 2 : top + wh - 2.5, 0, -1, fs, 'fill="#ffffff" font-weight="700"', '左');
     }
     const nameCol = (pc) => (pc === chord.root ? rootCol : degColor && dm[pc] ? mixHex(line, DEG_COL[dm[pc]], 0.6) : line);
     if (mini) {
       // 左手のベース音
       const pc = v.lh % 12;
-      o += `<text x="${pad}" y="${top + wh + 9}" font-size="8" font-family="sans-serif" fill="${line}">左 <tspan fill="${pc === chord.root ? rootCol : ink}" font-weight="700">${esc(chord.names[pc])}</tspan></text>`;
+      const lbl = `左 <tspan fill="${pc === chord.root ? rootCol : ink}" font-weight="700">${esc(chord.names[pc])}</tspan>`;
+      t += rot
+        ? `<text x="1" y="${W + 9}" font-size="8" font-family="sans-serif" fill="${line}">${lbl}</text>`
+        : `<text x="${pad}" y="${top + wh + 9}" font-size="8" font-family="sans-serif" fill="${line}">${lbl}</text>`; // 縦向きでは鍵盤の下
     } else {
       let lastX = -99, row = 0;
       notes.forEach((n, i) => {
@@ -682,10 +793,11 @@
         const x = xOf(n);
         row = x - lastX < 10 ? 1 - row : 0; // となり合う音は上下にずらして重ならないように
         lastX = x;
-        o += `<text x="${x}" y="${top + wh + 11 + row * 8}" font-size="7.4" text-anchor="middle" fill="${nameCol(pc)}" font-weight="${pc === chord.root || i === 0 ? 700 : 500}">${esc(chord.names[pc])}</text>`;
+        const fw = pc === chord.root || i === 0 ? 700 : 500;
+        t += O.text(x, top + wh + 3.5 + row * (rot ? 14 : 8), 0, 1, 7.4, `fill="${nameCol(pc)}" font-weight="${fw}"`, esc(chord.names[pc]));
       });
     }
-    return o + '</svg>';
+    return O.wrap(o, t, mini ? ' aria-hidden="true"' : '');
   }
 
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -768,8 +880,9 @@
     } else {
       body = '<div class="none">押さえ方が見つかりませんでした</div>';
     }
-    const real = current.real && shiftNow() && normName(current.real) !== chord.name
-      ? `<span class="real">実音 ${esc(current.real)} · ${esc(capoLabel())}</span>` : '';
+    const why = [shiftNow() ? capoLabel() : '', simpOn() && G.simplifyName(G.transposeName(current.real || '', shiftNow())) !== G.transposeName(current.real || '', shiftNow()) ? 'テンション省略' : ''].filter(Boolean).join('・');
+    const real = current.real && why && normName(current.real) !== chord.name
+      ? `<span class="real">${shiftNow() ? '実音' : '元'} ${esc(current.real)} · ${esc(why)}</span>` : '';
     tip.innerHTML = `<div class="head"><span class="name">${esc(chord.input)}</span>${real}<span class="tones">${tones}${bass}</span></div>${bar}${body}`;
     return true;
   }
@@ -825,6 +938,8 @@
     plus: '<svg viewBox="0 0 16 16" width="22" height="22" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
     up: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     down: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    left: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 4l-4 4 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    right: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     x: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
     ok: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3.2 8.4l3 3 6.6-6.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   };
@@ -841,7 +956,7 @@
   function startEdit(fromKey) {
     const r = resolve(current.name, current.occ);
     if (!r) return;
-    const fr = fromKey ? fromKey.split(',').map((x) => (x === 'x' ? -1 : parseInt(x, 10))) : [-1, -1, -1, -1, -1, -1];
+    const fr = fromKey ? fromKey.split(',').map((x) => (x === 'x' ? -1 : parseInt(x, 10))) : new Array(NS()).fill(-1);
     current.edit = { frets: fr, base: fitBase(fr), from: fromKey, wasMine: !!fromKey && myList(r.chord.name).includes(fromKey) };
     cancelHide(); cancelSwitch();
     render();
@@ -890,7 +1005,7 @@
 
   function editorTones(chord) {
     const fr = current.edit.frets;
-    const pcs = new Set(fr.map((f, s) => (f >= 0 ? (G.TUNING[s] + f) % 12 : -1)).filter((p) => p >= 0));
+    const pcs = new Set(fr.map((f, s) => (f >= 0 ? (FX().TUNING[s] + f) % 12 : -1)).filter((p) => p >= 0));
     const allowed = new Set(chord.tones.map((t) => t.pc).concat([chord.bass]));
     const warn = '<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true" style="vertical-align:-1px"><path d="M8 2.5l6 11H2z M8 6.5v3.5 M8 11.8v.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> ';
     let h = chord.tones.map((t) => {
@@ -904,7 +1019,8 @@
 
   function editBoardSVG(chord) {
     const { frets, base } = current.edit;
-    const W = 190, H = 224, left = 38, sp = 26, top = 46, rowH = 34, rows = ED_ROWS;
+    const N = NS();
+    const W = 190, H = 224, sp = N === 6 ? 26 : 32, left = 38 + (5 * 26 - (N - 1) * sp) / 2, top = 46, rowH = 34, rows = ED_ROWS;
     const ink = DARK ? '#e9ebef' : '#1b1d22';
     const line = DARK ? '#6b7180' : '#9aa0ab';
     const faint = DARK ? '#4a4f5a' : '#c9cdd5';
@@ -917,28 +1033,31 @@
     const allowed = new Set(chord.tones.map((t) => t.pc).concat([chord.bass]));
     const ghostOp = Math.max(0.22, Math.min(1, ghostA / 100 + 0.08 + (DARK ? 0.05 : 0)));
     const nameOfPc = (pc) => (allowed.has(pc) && chord.names[pc]) || NOTE_NAMES[pc];
-    const v = G.voicingFromFrets(chord, keyOfFrets(frets), { free: true });
-    let o = `<svg class="board" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+    const v = FX().voicingFromFrets(chord, keyOfFrets(frets), { free: true });
+    const O = orient(ORI.gtr(), W, H);
+    let o = '', t = '';
+    // 点の中の音名
+    const dotText = (x, f, fs, attrs, txt) => O.text(x, fy(f), 0, 0, fs, attrs, txt);
     // フレット番号（今いる位置は濃く）
     for (let r = 0; r < rows; r++) {
-      o += `<text x="${left - 16}" y="${top + (r + 0.5) * rowH + 4}" font-size="${r === 0 ? 12 : 10}" text-anchor="end" fill="${r === 0 ? ink : line}" font-weight="${r === 0 ? 700 : 400}">${base + r}</text>`;
+      t += O.text(left - 16, top + (r + 0.5) * rowH, -1, 0, r === 0 ? 12 : 10, `fill="${r === 0 ? ink : line}" font-weight="${r === 0 ? 700 : 400}"`, base + r);
     }
     for (let r = 0; r <= rows; r++) {
       const nut = r === 0 && base === 1;
-      o += `<line x1="${sx(0)}" y1="${top + r * rowH}" x2="${sx(5)}" y2="${top + r * rowH}" stroke="${nut ? ink : line}" stroke-width="${nut ? 4 : 1}" stroke-linecap="round"/>`;
+      o += `<line x1="${sx(0)}" y1="${top + r * rowH}" x2="${sx(N - 1)}" y2="${top + r * rowH}" stroke="${nut ? ink : line}" stroke-width="${nut ? 4 : 1}" stroke-linecap="round"/>`;
     }
-    for (let s = 0; s < 6; s++) o += `<line x1="${sx(s)}" y1="${top}" x2="${sx(s)}" y2="${top + rows * rowH}" stroke="${line}" stroke-width="${1 + (5 - s) * 0.15}"/>`;
+    for (let s = 0; s < N; s++) o += `<line x1="${sx(s)}" y1="${top}" x2="${sx(s)}" y2="${top + rows * rowH}" stroke="${line}" stroke-width="${1 + (N - 1 - s) * 0.15}"/>`;
     // 薄い丸: 押さえていない場所にある構成音（度数の色）
-    for (let s = 0; s < 6; s++) {
+    for (let s = 0; s < N; s++) {
       for (let f = base; f < base + rows; f++) {
         if (frets[s] === f) continue;
-        const pc = (G.TUNING[s] + f) % 12;
+        const pc = (FX().TUNING[s] + f) % 12;
         const d = pc === chord.root ? 'R' : dm[pc];
         if (d) o += `<circle cx="${sx(s)}" cy="${fy(f)}" r="8" fill="${DEG_COL[d]}" fill-opacity="${ghostOp}"/>`;
       }
       // 開放弦が構成音なら、上にも薄い丸
       if (frets[s] !== 0) {
-        const pc = G.TUNING[s] % 12;
+        const pc = FX().TUNING[s] % 12;
         const d = pc === chord.root ? 'R' : dm[pc];
         if (d) o += `<circle cx="${sx(s)}" cy="${top - 18}" r="7" fill="none" stroke="${DEG_COL[d]}" stroke-opacity="${Math.min(1, ghostOp + 0.25)}" stroke-width="1.6"/>`;
       }
@@ -950,12 +1069,12 @@
     }
     frets.forEach((f, s) => {
       const x = sx(s);
-      const pc = f >= 0 ? (G.TUNING[s] + f) % 12 : -1;
+      const pc = f >= 0 ? (FX().TUNING[s] + f) % 12 : -1;
       const ok = pc >= 0 && allowed.has(pc);
       const isRoot = pc === chord.root;
       const col = ok ? dotColor(pc, chord, ink, rootCol, dm) : warnCol;
       if (f < 0) {
-        if (!(G.TUNING[s] % 12 === chord.root || dm[G.TUNING[s] % 12])) o += `<path d="M${x - 5} ${top - 23} l10 10 M${x + 5} ${top - 23} l-10 10" stroke="${line}" stroke-width="1.8" stroke-linecap="round"/>`;
+        if (!(FX().TUNING[s] % 12 === chord.root || dm[FX().TUNING[s] % 12])) o += `<path d="M${x - 5} ${top - 23} l10 10 M${x + 5} ${top - 23} l-10 10" stroke="${line}" stroke-width="1.8" stroke-linecap="round"/>`;
         else o += `<path d="M${x - 4} ${top - 22} l8 8 M${x + 4} ${top - 22} l-8 8" stroke="${line}" stroke-width="1.6" stroke-linecap="round"/>`;
       } else if (f === 0) {
         o += `<circle cx="${x}" cy="${top - 18}" r="7" fill="none" stroke="${col}" stroke-width="2.2"${ok ? '' : ' stroke-dasharray="3 2"'}/>`;
@@ -968,27 +1087,34 @@
         const inBarre = v && v.barre && f === v.barre.fret && s >= v.barre.from && s <= v.barre.to;
         if (ok) {
           if (!inBarre || isRoot || (degColor && col !== ink)) o += `<circle cx="${x}" cy="${fy(f)}" r="${inBarre && !isRoot ? 7.5 : 10.5}" fill="${col}"/>`;
-          o += `<text x="${x}" y="${fy(f) + 3.8}" font-size="10.5" text-anchor="middle" fill="${inBarre && !isRoot && !(degColor && col !== ink) ? paper : '#ffffff'}" font-weight="700">${esc(nameOfPc(pc))}</text>`;
+          t += dotText(x, f, 10.5, `fill="${inBarre && !isRoot && !(degColor && col !== ink) ? paper : '#ffffff'}" font-weight="700" pointer-events="none"`, esc(nameOfPc(pc)));
         } else {
           o += `<circle cx="${x}" cy="${fy(f)}" r="10" fill="${paper}" stroke="${warnCol}" stroke-width="2.2" stroke-dasharray="3.5 2.2"/>`;
-          o += `<text x="${x}" y="${fy(f) + 3.8}" font-size="10" text-anchor="middle" fill="${warnCol}" font-weight="700">${esc(nameOfPc(pc))}</text>`;
+          t += dotText(x, f, 10, `fill="${warnCol}" font-weight="700" pointer-events="none"`, esc(nameOfPc(pc)));
         }
       }
     });
     // 押せる場所（透明）
-    for (let s = 0; s < 6; s++) {
+    for (let s = 0; s < N; s++) {
       o += `<rect data-top="${s}" x="${sx(s) - sp / 2}" y="${top - 34}" width="${sp}" height="32" fill="transparent"/>`;
       for (let r = 0; r < rows; r++) o += `<rect data-s="${s}" data-f="${base + r}" x="${sx(s) - sp / 2}" y="${top + r * rowH}" width="${sp}" height="${rowH}" fill="transparent"/>`;
     }
-    return o + '</svg>';
+    return O.wrap(o, t, ' class="board"');
   }
 
+  // ポジション移動のボタンの矢印（ヘッド側 / ボディ側が画面のどちらか）
+  function posIcon(d) {
+    const r = ORI.gtr().rot;
+    if (r === -90) return d < 0 ? ICON.left : ICON.right;
+    if (r === 90) return d < 0 ? ICON.right : ICON.left;
+    return d < 0 ? ICON.up : ICON.down;
+  }
   function editorHTML(chord) {
     return `<div class="ed">
       <div class="edrow">
         <div class="edpos">
-          <button type="button" class="ib" data-pos="-1" aria-label="ポジションを下げる（ヘッド側へ）" title="ヘッド側へ（ホイールでも動きます）">${ICON.up}</button>
-          <button type="button" class="ib" data-pos="1" aria-label="ポジションを上げる（ボディ側へ）" title="ボディ側へ（ホイールでも動きます）">${ICON.down}</button>
+          <button type="button" class="ib" data-pos="-1" aria-label="ポジションを下げる（ヘッド側へ）" title="ヘッド側へ（ホイールでも動きます）">${posIcon(-1)}</button>
+          <button type="button" class="ib" data-pos="1" aria-label="ポジションを上げる（ボディ側へ）" title="ボディ側へ（ホイールでも動きます）">${posIcon(1)}</button>
         </div>
         ${editBoardSVG(chord)}
       </div>
@@ -1077,7 +1203,7 @@
   function show(hit) {
     ensureHost();
     cancelHide();
-    const key = [hit.name, hit.occ, count, currentMode(), pickScope, instrument, shiftNow()].join('|');
+    const key = [hit.name, hit.occ, count, currentMode(), pickScope, instrument, shiftNow(), dropNow(), simpOn()].join('|');
     if (key !== shownKey || !current || current.el !== hit.el) {
       current = hit;
       if (!render()) { hide(); return; }
@@ -1195,6 +1321,8 @@
       ticking = false;
       if (!enabled || !lastEvt) return;
       if (!isSongPage()) { hide(); return; }
+      // 小節をドラッグして範囲を選んでいる間は出さない（rangesel.js）
+      if (document.documentElement.hasAttribute('data-ct-rsel-drag')) { if (!editing()) hide(); return; }
       if (editing()) return; // 作っている間は、ほかのコードに切り替えない
       // ツールチップの上にいる間は出したまま（クリックで選べるように）
       if (!tip.hidden && lastEvt.composedPath && lastEvt.composedPath().includes(tip)) { cancelHide(); cancelSwitch(); return; }
@@ -1234,6 +1362,8 @@
     html[data-ct-inbar="1"] [data-bar] { --chord-row: ${row}px !important; }
     html[data-ct-inbar="1"] .ct-mini svg { width: ${Math.round(52 * ms)}px !important; }
     html[data-ct-inbar="1"] .ct-mini.piano svg { width: ${Math.round(66 * ms)}px !important; }
+    html[data-ct-inbar="1"] .ct-mini.rot svg { width: ${Math.round(58 * ms)}px !important; }
+    html[data-ct-inbar="1"] .ct-mini.piano.rot svg { width: auto !important; height: ${Math.round(52 * ms)}px !important; } /* 縦の鍵盤は高さで合わせる（小節からはみ出さないように） */
     /* 2段になる小節（コードが重なる速い進行）は、1段ずつ図が入るように高さを2倍に */
     html[data-ct-inbar="1"] [data-bar]:has(.font-chord.h-1\\/2) { --chord-row: ${row * 2 - 6}px !important; }
     /* コード名の大きさをそろえる（ChordTube は1小節に何個もあると小さくする） */
@@ -1277,14 +1407,14 @@
     const items = [];
     if (isSongPage()) {
       document.querySelectorAll('[data-bar]').forEach((bar) => {
-        chordSpans(bar).forEach((sp, i) => { const real = nameOf(sp); items.push({ sp, real, name: G.transposeName(real, d), occ: `${bar.dataset.bar}/${i}` }); });
+        chordSpans(bar).forEach((sp, i) => { const real = nameOf(sp); items.push({ sp, real, name: shapeOf(real, d), occ: `${bar.dataset.bar}/${i}` }); });
       });
     }
     // 小節のコード名を、押さえる形の名前に置き換える（ずらさないときは元に戻す）
-    items.forEach(({ sp, real }) => paintShape(sp, real, d));
+    items.forEach(({ sp, real, name }) => paintShape(sp, real, d, name));
     document.querySelectorAll('.ct-shape').forEach((el) => {
       const sp = el.parentElement;
-      if (!d || !sp || !items.some((it) => it.sp === sp)) { el.remove(); if (sp) sp.classList.remove('ct-shaped'); }
+      if (!sp || !items.some((it) => it.sp === sp)) { el.remove(); if (sp) sp.classList.remove('ct-shaped'); }
     });
     scheduleCapoRec(items);
     if (!on) return;
@@ -1294,7 +1424,7 @@
       {
         const r = resolve(name, occ);
         const v = r && r.chosen;
-        const k = v ? `${r.chord.name}|${vKey(v)}|${DARK}|${degColor}|${dotTint}` : '';
+        const k = v ? `${r.chord.name}|${vKey(v)}|${DARK}|${degColor}|${dotTint}|${gtrOrient}|${pnoOrient}|${lefty}|${v.drop ? 'd' : ''}` : '';
         let mini = sp.querySelector(':scope > .ct-mini');
         if (!v) { if (mini) mini.remove(); sp.classList.remove('ct-has-mini'); return; }
         if (mini && mini.dataset.k === k) return;
@@ -1302,16 +1432,23 @@
         mini.dataset.k = k;
         mini.innerHTML = miniSVG(v, r.chord);
         mini.classList.toggle('piano', !!v.piano);
+        mini.classList.toggle('rot', !!(v.piano ? ORI.pno() : ORI.gtr()).rot); // 横向きのギター／縦向きのピアノ
         sp.classList.add('ct-has-mini');
       }
     });
   }
 
-  function paintShape(sp, real, d) {
+  function paintShape(sp, real, d, name) {
     let el = sp.querySelector(':scope > .ct-shape');
-    const p = d ? G.transposeParts(real, d) : null;
+    let p = d ? G.transposeParts(real, d) : null;
+    // テンションを外したときは、ずらした名前の質（m7 など）とベースだけ差し替える
+    if (name && name !== (p ? p.text : real)) {
+      const m = name.match(/^([A-G][#b]?)(.*?)(?:\/([A-G][#b]?))?$/);
+      const c = m && G.parseChord(name);
+      p = c ? { root: m[1], rootPc: c.root, quality: m[2], bass: m[3] || null, bassPc: m[3] ? c.bass : null } : p;
+    }
     if (!p) { if (el) el.remove(); sp.classList.remove('ct-shaped'); return; }
-    const k = `${real}|${d}`;
+    const k = `${real}|${d}|${name}`;
     if (!el) {
       el = document.createElement('span');
       el.className = 'ct-shape';
@@ -1331,25 +1468,46 @@
   let capoRec = null;       // [{ capo, cost }] 弾きやすい順
   let capoRecSig = '';
   let capoRecTimer = 0;
+  // ピアノのおすすめ: 押さえる形の黒鍵がいちばん少なくなるトランスポーズ（同じなら 0 に近い方）
+  function ktrRanking(names) {
+    const out = [];
+    for (let t = KTR_MIN; t <= KTR_MAX; t++) {
+      let cost = 0, total = 0;
+      names.forEach(({ name, n }) => {
+        const r = P.getVoicings(G.transposeName(name, -t), 1);
+        const v = r && r.voicings[0];
+        if (!v) return;
+        const pcs = new Set([v.lh, ...v.rh].map((x) => ((x % 12) + 12) % 12));
+        let b = 0;
+        pcs.forEach((pc) => { if (BLACK.has(pc)) b++; });
+        cost += b * n; total += n;
+      });
+      if (total) out.push({ capo: t, cost: cost / total + Math.abs(t) * 0.001 });
+    }
+    return out.sort((a, b) => a.cost - b.cost);
+  }
   function scheduleCapoRec(items) {
-    const sig = [tuneNow(), pinsVideo].concat(items.map((it) => it.real)).join('|');
+    const sig = [tuneNow(), dropNow(), pinsVideo, instrument, simpOn()].concat(items.map((it) => it.real)).join('|');
     if (sig === capoRecSig) return;
     capoRecSig = sig;
     clearTimeout(capoRecTimer);
     capoRecTimer = setTimeout(() => {
       const m = new Map();
       items.forEach((it) => m.set(it.real, (m.get(it.real) || 0) + 1));
-      const names = [...m].map(([name, n]) => ({ name, n }));
-      capoRec = names.length ? G.capoRanking(names, tuneNow()) : null;
+      const names = [...m].map(([name, n]) => ({ name: simpOn() ? G.simplifyName(name) : name, n }));
+      capoRec = !names.length ? null : isPiano() ? ktrRanking(names) : FX().capoRanking(names, tuneNow());
       try { paintSwitch(); } catch (e) { /* 起動直後はまだ無い */ }
     }, 300);
   }
-  const TUNE_LABEL = { 0: '0', '-1': '半音↓', '-2': '全音↓', '-3': '1音半↓' };
-  const TUNE_NAME = { 0: 'レギュラー', '-1': '半音下げ', '-2': '全音下げ', '-3': '1音半下げ' };
+  const TUNE_LABEL = { 0: '0', '-1': '半音↓', '-2': '全音↓', '-3': '1音半↓', d0: 'Drop D', 'd-1': 'Drop C#', 'd-2': 'Drop C', 'd-3': 'Drop B' };
+  const TUNE_NAME = { 0: 'レギュラー', '-1': '半音下げ', '-2': '全音下げ', '-3': '1音半下げ', d0: 'Drop D', 'd-1': 'Drop C#', 'd-2': 'Drop C', 'd-3': 'Drop B' };
+  // 今の調弦の値（ドロップは 'd' を付ける）
+  const tuneVal = () => (dropNow() ? `d${tuneNow()}` : String(tuneNow()));
   function capoLabel() {
+    if (isPiano()) return ktrNow() ? `トランスポーズ ${fmtKtr(ktrNow())}` : '';
     const parts = [];
     if (capoNow()) parts.push(`カポ${capoNow()}`);
-    if (tuneNow()) parts.push(TUNE_NAME[tuneNow()]);
+    if (tuneNow() || dropNow()) parts.push(TUNE_NAME[tuneVal()]);
     return parts.join('・');
   }
 
@@ -1370,91 +1528,90 @@
   const swRoot = sw.attachShadow({ mode: 'open' });
   swRoot.innerHTML = `
     <style>
-      :host { all: initial; }
+      /* 寸法はここだけで決める: ボタンの高さ 28px・角は丸く・枠線 1px・部品の間 6px */
+      :host { all: initial; --h: 28px; --gap: 6px; --line: #e3e5ea; --ink: #1b1d22; --sub: #4a4f5a; --mute: #6a707c; --hover: #f1f2f5; --accent: #d23b24; --accent-bg: #fff3f1; --bg: #ffffff; }
       .wrap {
-        display: flex; align-items: center; gap: 8px;
+        position: relative; display: flex; align-items: center; gap: var(--gap); flex-wrap: wrap; row-gap: var(--gap);
+        max-width: calc(100vw - 32px); box-sizing: border-box; padding: 6px;
         font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", "Segoe UI", sans-serif;
-        background: #ffffff; color: #1b1d22; border: 1px solid #e3e5ea; border-radius: 999px;
-        padding: 4px 4px 4px 12px; box-shadow: 0 4px 14px rgba(15,18,25,.12);
-        font-size: 12px; user-select: none;
+        font-size: 12px; line-height: 1; color: var(--ink); background: var(--bg);
+        border: 1px solid var(--line); border-radius: 999px; box-shadow: 0 4px 14px rgba(15,18,25,.12); user-select: none;
       }
-      .label { color: #6a707c; white-space: nowrap; }
-      .grip { display: flex; align-items: center; justify-content: center; width: 14px; height: 24px; margin-right: -2px; cursor: grab; touch-action: none; border-radius: 6px; color: #a3a8b2; }
-      .grip svg { display: block; }
-      .grip:hover { color: #6a707c; background: #f1f2f5; }
-      .grip.dragging { cursor: grabbing; }
-      .seg { display: flex; background: #f1f2f5; border-radius: 999px; padding: 2px; }
+      .label { color: var(--mute); white-space: nowrap; }
+      /* ---- ボタンの共通の形 ---- */
       button {
-        all: unset; cursor: pointer; padding: 4px 10px; border-radius: 999px;
-        color: #4a4f5a; font-size: 12px; white-space: nowrap; transition: background .12s, color .12s;
+        all: unset; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+        height: var(--h); padding: 0 10px; border-radius: 999px; cursor: pointer; white-space: nowrap;
+        font-size: 12px; color: var(--sub); transition: background .12s, color .12s, border-color .12s;
       }
-      button:hover { color: #1b1d22; }
-      button.on { background: #d23b24; color: #fff; }
-      button:focus-visible { outline: 2px solid #d23b24; outline-offset: 1px; }
-      .wrap.disabled .seg { opacity: .55; }
-      .wrap { flex-wrap: wrap; row-gap: 6px; max-width: calc(100vw - 32px); }
-      .tp { display: flex; align-items: center; border: 1px solid #e3e5ea; border-radius: 999px; overflow: hidden; }
-      .tp button.tpb { padding: 4px 9px; border-radius: 0; font-size: 13px; }
-      .tp button.tpb:hover { background: #f1f2f5; }
-      .tpv { min-width: 26px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
-      .tpv.moved { color: #d23b24; }
-      button.audio { border: 1px solid #e3e5ea; position: relative; }
-      button.icon { padding: 4px 7px; display: inline-flex; align-items: center; }
-      button.lock { display: inline-flex; align-items: center; gap: 3px; }
-      .wrap { padding: 4px 6px 4px 6px !important; gap: 6px !important; }
-      button.audio.on { background: #d23b24; color: #fff; border-color: #d23b24; }
-      button.audio.warn::after { content: ""; position: absolute; top: 1px; right: 1px; width: 7px; height: 7px; border-radius: 50%; background: #f0a500; box-shadow: 0 0 0 1.5px #fff; }
-      .sep { width: 1px; height: 18px; background: #e3e5ea; }
-      .wrap { position: relative; }
-      button.dd { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: #6a707c; }
-      button.dd .chev { opacity: .75; transition: transform .12s; }
-      button.dd[aria-expanded="true"] .chev { transform: rotate(180deg); }
-      .tp button.dd { padding: 4px 4px 4px 10px; border-radius: 0; }
-      .tp button.dd:hover { background: #f1f2f5; }
-      button.dd.tune { border: 1px solid #e3e5ea; padding: 4px 8px 4px 10px; }
-      button.dd.tune .tv { color: #d23b24; font-weight: 700; }
-      button.dd.tune .tv:empty { display: none; }
-      .menu { position: absolute; z-index: 1; width: 196px; box-sizing: border-box; max-height: 70vh; overflow-y: auto; background: #fff; border: 1px solid #e3e5ea; border-radius: 10px; box-shadow: 0 10px 28px rgba(15,18,25,.16); padding: 4px; }
-      .menu[hidden] { display: none; }
-      .menu .mi { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border-radius: 7px; cursor: pointer; font-size: 12.5px; color: #1b1d22; white-space: nowrap; }
-      .menu .mi:hover, .menu .mi:focus-visible { background: #f1f2f5; }
-      .menu .mi .ck { width: 12px; color: #d23b24; font-weight: 700; }
-      .menu .mi.on { font-weight: 700; }
-      .menu .mi .badge { margin-left: auto; font-size: 10.5px; font-weight: 700; color: #d23b24; background: #fde7e4; border-radius: 999px; padding: 1px 7px; }
-      .menu .note { font-size: 10.5px; color: #9aa0ab; padding: 4px 10px 4px; white-space: normal; line-height: 1.4; }
-      .wrap.piano .gtr { display: none; }
-
-      button.lock, button.link, button.deg { border: 1px solid #e3e5ea; display: inline-flex; align-items: center; gap: 3px; }
-      button.link, button.deg, button.inst { padding: 4px 7px; }
-      button.inst { border: 1px solid #e3e5ea; display: inline-flex; align-items: center; }
-      .wrap.piano .seg { display: none; }
-      button.lock.on, button.link.on { border-color: #d23b24; }
+      button:hover { color: var(--ink); background: var(--hover); }
+      button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      button svg { display: block; flex: none; }
+      /* 枠のある単独のボタン（アイコン・楽器・調弦・固定） */
+      button.icon, button.link, button.deg, button.audio, button.dd.inst, button.dd.tune, button.lock { border: 1px solid var(--line); }
+      button.icon, button.link, button.deg, button.audio { width: 36px; padding: 0; } /* アイコンだけのボタンは少し横長に */
+      button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+      button.on:hover { background: var(--accent); color: #fff; }
       button.deg svg { opacity: .45; filter: grayscale(.7); transition: opacity .12s, filter .12s; }
-      button.deg.on { border-color: #d23b24; background: #fff3f1; }
+      button.deg.on { background: var(--accent-bg); border-color: var(--accent); }
       button.deg.on svg { opacity: 1; filter: none; }
+      button.audio { position: relative; }
+      button.audio.warn::after { content: ""; position: absolute; top: 1px; right: 1px; width: 7px; height: 7px; border-radius: 50%; background: #f0a500; box-shadow: 0 0 0 1.5px var(--bg); }
+      /* ---- つまみ・区切り ---- */
+      .grip { display: flex; align-items: center; justify-content: center; width: 16px; height: var(--h); margin: 0 -2px 0 0; cursor: grab; touch-action: none; border-radius: 6px; color: #a3a8b2; }
+      .grip svg { display: block; }
+      .grip:hover { color: var(--mute); background: var(--hover); }
+      .grip.dragging { cursor: grabbing; }
+      .sep { width: 1px; height: 18px; background: var(--line); margin: 0 2px; }
+      /* ---- ロー／セーハ／パワー ---- */
+      .seg { display: flex; align-items: center; height: var(--h); box-sizing: border-box; padding: 2px; gap: 2px; background: var(--hover); border-radius: 999px; }
+      .seg button { height: calc(var(--h) - 4px); padding: 0 10px; }
+      .seg button:hover { background: transparent; }
+      .seg button.on:hover { background: var(--accent); }
+      .wrap.disabled .seg { opacity: .55; }
+      /* ---- − 数字 ＋（移調・カポ） ---- */
+      .tp { display: flex; align-items: center; height: var(--h); box-sizing: border-box; padding: 0 1px; border: 1px solid var(--line); border-radius: 999px; }
+      .tp button.tpb { width: calc(var(--h) - 4px); height: calc(var(--h) - 4px); padding: 0; font-size: 14px; }
+      .tpv { min-width: 22px; text-align: center; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+      .tpv.moved { color: var(--accent); }
+      .tp button.dd { height: calc(var(--h) - 4px); padding: 0 4px 0 9px; color: var(--mute); }
+      /* ---- プルダウンのボタン ---- */
+      button.dd .chev { opacity: .7; transition: transform .12s; }
+      button.dd[aria-expanded="true"] .chev { transform: rotate(180deg); }
+      button.dd.inst { padding: 0 8px 0 9px; color: var(--ink); }      /* 楽器はアイコンと ▾ だけ */
+      button.dd.inst .ii { display: inline-flex; }
+      button.dd.tune { width: 104px; padding: 0 10px; color: var(--mute); } /* 幅は固定、中身は真ん中に */
+      button.dd.tune .tv { color: var(--accent); font-weight: 700; }
+      button.dd.tune .tv:empty { display: none; }
+      button.lock { padding: 0 12px; }
+      button.lock.on, button.link.on { border-color: var(--accent); }
+      /* ---- 一覧（メニュー） ---- */
+      .menu { position: absolute; z-index: 1; width: 196px; box-sizing: border-box; max-height: 70vh; overflow-y: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 28px rgba(15,18,25,.16); padding: 4px; }
+      .menu[hidden] { display: none; }
+      .menu .mi { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 12.5px; color: var(--ink); white-space: nowrap; }
+      .menu .mi:hover, .menu .mi:focus-visible { background: var(--hover); }
+      .menu .mi .ck { width: 12px; color: var(--accent); font-weight: 700; }
+      .menu .mi .ii { display: inline-flex; width: 16px; }
+      .menu .mi.on { font-weight: 700; }
+      .menu .mi .badge { margin-left: auto; font-size: 10.5px; font-weight: 700; color: var(--accent); background: #fde7e4; border-radius: 999px; padding: 2px 7px; }
+      .menu .note { font-size: 10.5px; color: #9aa0ab; padding: 4px 10px; white-space: normal; line-height: 1.4; }
+      .menu .sepl { height: 1px; background: var(--line); margin: 4px 6px; }
+      /* 楽器を変えてもパネルの幅が変わらないように、使わない部品は場所を残したまま隠す */
+      .wrap.piano .gtr { visibility: hidden; }
+      /* カポ・調弦の場所に、ピアノのときだけトランスポーズを重ねる（幅は変えない） */
+      .gslot { position: relative; display: flex; align-items: center; gap: var(--gap); }
+      .tp.pno { position: absolute; left: 0; top: 50%; transform: translateY(-50%); visibility: hidden; }
+      .wrap.piano .tp.pno { visibility: visible; }
+      .wrap.piano .seg, .wrap.uke .seg { visibility: hidden; }
+      .wrap.piano button.simp { visibility: hidden; } /* ピアノはテンションもそのまま */ /* ウクレレ・ピアノにロー／セーハ／パワーはない */
       @media (prefers-color-scheme: dark) {
-        .wrap { background: #1f2229; color: #e9ebef; border-color: #343844; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
-        .label { color: #9aa0ab; }
+        :host { --line: #343844; --ink: #e9ebef; --sub: #b9bec8; --mute: #9aa0ab; --hover: #2c3039; --accent-bg: #3a2422; --bg: #1f2229; }
+        .wrap { box-shadow: 0 4px 14px rgba(0,0,0,.4); }
         .grip { color: #6b7180; }
-        .grip:hover { color: #b9bec8; background: #2c3039; }
-        .seg { background: #2c3039; }
-        .sep, button.lock, button.link, button.deg, button.inst { background: transparent; border-color: #343844; }
-        button.deg.on { background: #3a2422; border-color: #d23b24; }
-        .tp, button.audio { border-color: #343844; }
-        button.dd { color: #9aa0ab; }
-        .tp button.dd:hover { background: #2c3039; }
-        button.dd.tune { border-color: #343844; }
-        button.dd.tune .tv { color: #ff9d8c; }
-        .menu { background: #1f2229; border-color: #343844; box-shadow: 0 10px 28px rgba(0,0,0,.5); }
-        .menu .mi { color: #e9ebef; }
-        .menu .mi:hover, .menu .mi:focus-visible { background: #2c3039; }
-        .menu .mi .ck, .menu .mi .badge { color: #ff9d8c; }
+        .grip:hover { color: #b9bec8; }
+        button.dd.tune .tv, .menu .mi .ck, .menu .mi .badge { color: #ff9d8c; }
+        .menu { box-shadow: 0 10px 28px rgba(0,0,0,.5); }
         .menu .mi .badge { background: #4a2420; }
-        .tp button.tpb:hover { background: #2c3039; }
-        button.audio.on { background: #d23b24; border-color: #d23b24; }
-        button.lock.on, button.link.on { background: #d23b24; border-color: #d23b24; }
-        button { color: #b9bec8; }
-        button:hover { color: #fff; }
       }
     </style>
     <div class="wrap">
@@ -1465,25 +1622,34 @@
         <button type="button" data-v="few" title="パワーコードなど音を絞った形を優先して表示します">パワー</button>
       </div>
       <button type="button" class="link" aria-label="つなぎ"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 12.5 6.5 9l3 1.5 4-6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="2.5" cy="12.5" r="1.6" fill="currentColor"/><circle cx="6.5" cy="9" r="1.6" fill="currentColor"/><circle cx="9.5" cy="10.5" r="1.6" fill="currentColor"/><circle cx="13.5" cy="4.5" r="1.6" fill="currentColor"/></svg></button>
-      <button type="button" class="inst icon" aria-label="楽器"></button>
+      <button type="button" class="dd inst" aria-haspopup="listbox" aria-expanded="false" aria-label="楽器"><span class="ii"></span><svg class="chev" viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M2 3.6 5 6.6 8 3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       <button type="button" class="deg icon" aria-label="度数の色分け"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="5" cy="5" r="2.6" fill="#d23b24"/><circle cx="11" cy="5" r="2.6" fill="#e0a000"/><circle cx="5" cy="11" r="2.6" fill="#2f7de1"/><circle cx="11" cy="11" r="2.6" fill="#13a074"/></svg></button>
+      <button type="button" class="simp icon" aria-label="テンション省略"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><text x="8" y="12.2" text-anchor="middle" font-size="11.5" font-weight="700" font-family="-apple-system, 'Segoe UI', sans-serif" fill="currentColor">9</text><path d="M3 13.5 13 2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
       <span class="sep"></span>
       <div class="tp" title="移調">
-        <button type="button" class="tpb" data-d="-1" aria-label="移調 -1">−</button>
+        <button type="button" class="tpb" data-d="-1" aria-label="移調 -1"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
         <span class="tpv" aria-live="polite">0</span>
-        <button type="button" class="tpb" data-d="1" aria-label="移調 +1">＋</button>
+        <button type="button" class="tpb" data-d="1" aria-label="移調 +1"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 6h7M6 2.5v7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
       </div>
-      <button type="button" class="audio icon" aria-label="動画の音も移調"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M6 12.2V3.4l7-1.6v8.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><ellipse cx="4.2" cy="12.4" rx="2.2" ry="1.7" fill="currentColor"/><ellipse cx="11.2" cy="10.6" rx="2.2" ry="1.7" fill="currentColor"/></svg></button>
-      <span class="sep gtr"></span>
+      <button type="button" class="audio icon" aria-label="動画の音も移調"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 12.2V3.4l7-1.6v8.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><ellipse cx="4.2" cy="12.4" rx="2.2" ry="1.7" fill="currentColor"/><ellipse cx="11.2" cy="10.6" rx="2.2" ry="1.7" fill="currentColor"/></svg></button>
+      <span class="sep"></span>
+      <div class="gslot">
+      <div class="tp pno ktr" title="トランスポーズ（キーボードの移調機能）：キーボードで設定した値に合わせて、押さえる鍵盤のコード名と押さえ方で表示します">
+        <button type="button" class="dd ktr" aria-haspopup="listbox" aria-expanded="false">トランスポーズ<svg class="chev" viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M2 3.6 5 6.6 8 3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button type="button" class="tpb" data-ktr="-1" aria-label="トランスポーズ -1"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+        <span class="tpv" aria-live="polite">0</span>
+        <button type="button" class="tpb" data-ktr="1" aria-label="トランスポーズ +1"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 6h7M6 2.5v7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+      </div>
       <div class="tp gtr capo" title="カポタスト：つけたフレットに合わせて、押さえる形のコード名と押さえ方で表示します">
         <button type="button" class="dd capo" aria-haspopup="listbox" aria-expanded="false">カポ<svg class="chev" viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M2 3.6 5 6.6 8 3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-        <button type="button" class="tpb" data-capo="-1" aria-label="カポ -1">−</button>
+        <button type="button" class="tpb" data-capo="-1" aria-label="カポ -1"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
         <span class="tpv" aria-live="polite">0</span>
-        <button type="button" class="tpb" data-capo="1" aria-label="カポ +1">＋</button>
+        <button type="button" class="tpb" data-capo="1" aria-label="カポ +1"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 6h7M6 2.5v7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
       </div>
       <button type="button" class="dd tune gtr" aria-haspopup="listbox" aria-expanded="false" title="チューニング：半音下げ・全音下げ・1音半下げにしたとき、押さえる形のコード名と押さえ方で表示します">調弦<span class="tv"></span><svg class="chev" viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M2 3.6 5 6.6 8 3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
       <span class="sep"></span>
-      <button type="button" class="lock" aria-label="自動スクロールを固定" title="自動スクロールを固定：再生中にスクロールしても外れず、再生開始時に今の小節へ移動します"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 1.5v13M4.5 5 8 1.5 11.5 5M4.5 11 8 14.5 11.5 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>固定</button>
+      <button type="button" class="lock" aria-label="自動スクロールを固定" title="自動スクロールを固定：再生中にスクロールしても外れず、再生開始時に今の小節へ移動します"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1.5v13M4.5 5 8 1.5 11.5 5M4.5 11 8 14.5 11.5 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>固定</button>
       <div class="menu" role="listbox" hidden></div>
     </div>`;
   const swWrap = swRoot.querySelector('.wrap');
@@ -1491,13 +1657,22 @@
   const swLock = swRoot.querySelector('button.lock');
   const swLink = swRoot.querySelector('button.link');
   const swDeg = swRoot.querySelector('button.deg');
-  const swInst = swRoot.querySelector('button.inst');
+  const swSimp = swRoot.querySelector('button.simp');
+  swSimp.addEventListener('click', () => {
+    simpleT = !simpleT;
+    try { chrome.storage.sync.set({ simpleT }); } catch (e) { /* noop */ }
+    refreshAll();
+  });
+  const swInst = swRoot.querySelector('button.dd.inst');
   const swCapoV = swRoot.querySelector('.tp.capo .tpv');
   const swCapoDd = swRoot.querySelector('button.dd.capo');
   const swTuneDd = swRoot.querySelector('button.dd.tune');
   const swTuneV = swTuneDd.querySelector('.tv');
   const swMenu = swRoot.querySelector('.menu');
   swRoot.querySelectorAll('[data-capo]').forEach((b) => b.addEventListener('click', () => setCapo(capoNow() + Number(b.dataset.capo))));
+  const swKtrV = swRoot.querySelector('.tp.ktr .tpv');
+  const swKtrDd = swRoot.querySelector('button.dd.ktr');
+  swRoot.querySelectorAll('[data-ktr]').forEach((b) => b.addEventListener('click', () => setKtr(ktrNow() + Number(b.dataset.ktr))));
 
   // ---- カポ・調弦のプルダウン ----
   let menuFor = null; // 開いているボタン
@@ -1516,13 +1691,33 @@
         const on = c === capoNow();
         h += `<button type="button" class="mi${on ? ' on' : ''}" role="option" aria-selected="${on}" data-v="${c}">${ck(on)}${c === 0 ? 'なし' : `${c}フレット`}${c === best ? '<span class="badge">おすすめ</span>' : ''}</button>`;
       }
-      if (best !== null) h += `<div class="note">おすすめ = この曲をローコードで弾きやすい位置（${esc(TUNE_NAME[tuneNow()])}のとき）</div>`;
+      if (best !== null) h += `<div class="note">おすすめ = この曲をローコードで弾きやすい位置（${esc(TUNE_NAME[tuneVal()])}のとき）</div>`;
       return h;
     }
-    return [0, -1, -2, -3].map((t) => {
-      const on = t === tuneNow();
-      return `<button type="button" class="mi${on ? ' on' : ''}" role="option" aria-selected="${on}" data-v="${t}">${ck(on)}${TUNE_NAME[t]}</button>`;
-    }).join('');
+    if (btn === swKtrDd) {
+      const best = capoRec && capoRec.length ? capoRec[0].capo : null;
+      let h = '';
+      for (let t = KTR_MAX; t >= KTR_MIN; t--) {
+        const on = t === ktrNow();
+        h += `<button type="button" class="mi${on ? ' on' : ''}" role="option" aria-selected="${on}" data-v="${t}">${ck(on)}${t === 0 ? '0（なし）' : fmtKtr(t)}${t === best ? '<span class="badge">おすすめ</span>' : ''}</button>`;
+      }
+      if (best !== null) h += '<div class="note">おすすめ = 押さえる形に黒鍵がいちばん少ない設定</div>';
+      return h;
+    }
+    if (btn === swInst) {
+      return INST_ORDER.map((k) => {
+        const on = k === instNow();
+        return `<button type="button" class="mi${on ? ' on' : ''}" role="option" aria-selected="${on}" data-v="${k}">${ck(on)}<span class="ii">${INST_ICON[k]}</span>${INST_LABEL[k]}</button>`;
+      }).join('');
+    }
+    // 調弦: ふつうの下げ（全部の弦）＋ ギターだけドロップ（6弦をさらに全音下げ）
+    const item = (val) => {
+      const on = val === tuneVal();
+      return `<button type="button" class="mi${on ? ' on' : ''}" role="option" aria-selected="${on}" data-v="${val}">${ck(on)}${TUNE_NAME[val]}</button>`;
+    };
+    let h = ['0', '-1', '-2', '-3'].map(item).join('');
+    if (!isUke()) h += '<div class="sepl"></div>' + ['d0', 'd-1', 'd-2', 'd-3'].map(item).join('');
+    return h;
   }
   function openMenu(btn) {
     if (menuFor === btn) { closeMenu(); return; }
@@ -1544,26 +1739,38 @@
     if (cur) cur.scrollIntoView({ block: 'nearest' });
   }
   swCapoDd.addEventListener('click', () => openMenu(swCapoDd));
+  swKtrDd.addEventListener('click', () => openMenu(swKtrDd));
   swTuneDd.addEventListener('click', () => openMenu(swTuneDd));
   swMenu.addEventListener('click', (e) => {
     const it = e.target.closest('.mi');
     if (!it || !menuFor) return;
-    const v = Number(it.dataset.v);
-    const forCapo = menuFor === swCapoDd;
+    const v = it.dataset.v;
+    const forBtn = menuFor;
     closeMenu();
-    if (forCapo) setCapo(v); else setTune(v);
+    if (forBtn === swCapoDd) setCapo(Number(v));
+    else if (forBtn === swKtrDd) setKtr(Number(v));
+    else if (forBtn === swInst) setInstrument(v);
+    else setTuning(v);
   });
   document.addEventListener('pointerdown', (e) => {
     if (menuFor && !e.composedPath().some((n) => n === swMenu || n === menuFor)) closeMenu();
   }, true);
   document.addEventListener('keydown', (e) => { if (menuFor && e.key === 'Escape') closeMenu(); }, true);
-  const ICON_GUITAR = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M10.2 5.8 14 2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M8.6 4.6c-1.2-.5-2.4.3-2.6 1.4-.9-.2-2.3.2-3.1 1.3-1.2 1.6-.6 4 1 5.3 1.6 1.4 4 1.6 5.4.4 1-1 1.2-2.3.9-3.1 1.1-.3 1.8-1.4 1.3-2.6z" fill="currentColor"/><circle cx="7" cy="9" r="1.2" fill="#fff"/></svg>';
-  const ICON_PIANO = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.75 3v10M8 3v10M11.25 3v10" stroke="currentColor" stroke-width="1"/><rect x="3.7" y="3" width="2.1" height="5.6" fill="currentColor"/><rect x="6.95" y="3" width="2.1" height="5.6" fill="currentColor"/><rect x="10.2" y="3" width="2.1" height="5.6" fill="currentColor"/></svg>';
-  swInst.addEventListener('click', () => {
-    instrument = isPiano() ? 'guitar' : 'piano';
+  const ICON_GUITAR = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10.2 5.8 14 2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M8.6 4.6c-1.2-.5-2.4.3-2.6 1.4-.9-.2-2.3.2-3.1 1.3-1.2 1.6-.6 4 1 5.3 1.6 1.4 4 1.6 5.4.4 1-1 1.2-2.3.9-3.1 1.1-.3 1.8-1.4 1.3-2.6z" fill="currentColor"/><circle cx="7" cy="9" r="1.2" fill="#fff"/></svg>';
+  const ICON_UKE = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M9.6 6.4 13.6 2.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M12.6 1.6l1.8 1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M8.4 5.6c-.9-.4-1.9.2-2.1 1-.8-.1-1.8.2-2.4.9-1 1.2-.6 3 .7 4 1.2 1.1 3 1.2 4 .2.8-.7.9-1.7.7-2.4.8-.2 1.4-1.1 1-2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><circle cx="6.6" cy="9.4" r="1" fill="currentColor"/></svg>';
+  const ICON_PIANO = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.75 3v10M8 3v10M11.25 3v10" stroke="currentColor" stroke-width="1"/><rect x="3.7" y="3" width="2.1" height="5.6" fill="currentColor"/><rect x="6.95" y="3" width="2.1" height="5.6" fill="currentColor"/><rect x="10.2" y="3" width="2.1" height="5.6" fill="currentColor"/></svg>';
+  // 楽器の切り替え（プルダウン）: ギター / ピアノ / ウクレレ
+  const INST_ORDER = ['guitar', 'piano', 'ukulele'];
+  const INST_LABEL = { guitar: 'ギター', piano: 'ピアノ', ukulele: 'ウクレレ' };
+  const INST_ICON = { guitar: ICON_GUITAR, piano: ICON_PIANO, ukulele: ICON_UKE };
+  const instNow = () => (isPiano() ? 'piano' : isUke() ? 'ukulele' : 'guitar');
+  function setInstrument(k) {
+    if (!INST_ORDER.includes(k) || k === instNow()) return;
+    instrument = k;
     try { chrome.storage.sync.set({ instrument }); } catch (e) { /* noop */ }
     refreshAll();
-  });
+  }
+  swInst.addEventListener('click', () => openMenu(swInst));
   swDeg.addEventListener('click', () => {
     degColor = !degColor;
     try { chrome.storage.sync.set({ degColor }); } catch (e) { /* noop */ }
@@ -1593,9 +1800,14 @@
     swLink.classList.toggle('on', !!smooth);
     swLink.setAttribute('aria-pressed', String(!!smooth));
     swLink.title = `つなぎ：${smooth ? 'オン' : 'オフ'}\n前後のコードへ手が移りやすい形・ベースがなめらかに動く形を自動で選びます（自分で選んだ形はそのまま）`;
-    swInst.innerHTML = isPiano() ? ICON_PIANO : ICON_GUITAR;
-    swInst.title = `楽器：${isPiano() ? 'ピアノ（鍵盤で表示）' : 'ギター'}\nクリックで${isPiano() ? 'ギター' : 'ピアノ'}に切り替えます`;
+    swInst.querySelector('.ii').innerHTML = INST_ICON[instNow()];
+    swInst.title = `楽器：${INST_LABEL[instNow()]}（押すと選べます）`;
+    swInst.setAttribute('aria-label', `楽器：${INST_LABEL[instNow()]}`);
     swWrap.classList.toggle('piano', isPiano());
+    swWrap.classList.toggle('uke', isUke());
+    swSimp.classList.toggle('on', !!simpleT);
+    swSimp.setAttribute('aria-pressed', String(!!simpleT));
+    swSimp.title = `テンション省略：${simpleT ? 'オン' : 'オフ'}\n9th・11th・13th・add9 などを外し、7th までのコードとして押さえ方を表示します（例: CM9 → CM7、Am11 → Am7、Fadd9 → F）\nもとのコード名は横に小さく表示します。ギター・ウクレレのとき`;
     swDeg.classList.toggle('on', !!degColor);
     swDeg.setAttribute('aria-pressed', String(!!degColor));
     swDeg.title = `度数の色分け（試験中）：${degColor ? 'オン' : 'オフ'}\n3度・5度・7度・6度・9度・11度・13度を色で表示し、一覧の図ではほかの場所の構成音もうっすら表示します`;
@@ -1603,9 +1815,12 @@
     swLock.setAttribute('aria-pressed', String(!!scrollLock));
     swCapoV.textContent = String(capoNow());
     swCapoV.classList.toggle('moved', capoNow() !== 0);
-    swTuneV.textContent = tuneNow() ? TUNE_LABEL[tuneNow()] : ''; // レギュラーのときは「調弦」だけ
+    swTuneV.textContent = tuneNow() || dropNow() ? TUNE_LABEL[tuneVal()] : ''; // レギュラーのときは「調弦」だけ
     const best = capoRec && capoRec.length ? capoRec[0].capo : null;
     swCapoDd.title = 'カポの位置を一覧から選びます' + (best !== null ? `\nおすすめ（ローコードで弾きやすい位置）: ${best === 0 ? 'なし' : best}` : '');
+    swKtrV.textContent = fmtKtr(ktrNow());
+    swKtrV.classList.toggle('moved', ktrNow() !== 0);
+    swKtrDd.title = 'トランスポーズの値を一覧から選びます' + (isPiano() && best !== null ? `\nおすすめ（黒鍵が少ない形になる設定）: ${fmtKtr(best)}` : '');
     if (menuFor) { const h = menuItems(menuFor); if (h !== swMenu.innerHTML) swMenu.innerHTML = h; } // 開いている間に変わったら一覧も合わせる
     swTpv.textContent = transpose > 0 ? `+${transpose}` : String(transpose);
     swTpv.classList.toggle('moved', transpose !== 0);
@@ -1679,7 +1894,7 @@
   function sendPitch() {
     if (!isSongPage()) return;
     const n = pitchAudio ? transpose : 0;
-    if (n === 0) document.documentElement.dataset.ctAudioDelay = '0';
+    if (n === 0) document.documentElement.dataset.ctAudioShift = '0';
     document.querySelectorAll('iframe[src*="youtube.com/embed"], iframe[src*="youtube-nocookie.com/embed"]').forEach((f) => {
       try { f.contentWindow.postMessage({ __ctPitch: n }, new URL(f.src).origin); } catch (e) { /* noop */ }
     });
@@ -1688,8 +1903,11 @@
     if (!/^https:\/\/(www\.)?youtube(-nocookie)?\.com$/.test(e.origin)) return;
     if (!e.data || typeof e.data.__ctPitchStatus !== 'string') return;
     // 音の遅れぶん、コード表示の時刻をずらす（follow-main.js が読む）
-    const delay = pitchAudio && transpose !== 0 && typeof e.data.delay === 'number' ? e.data.delay : 0;
+    // （一度移調すると、0 に戻しても動画の音は拡張の通り道を通るので、その遅れも合わせる）
+    const delay = typeof e.data.delay === 'number' ? e.data.delay : 0;
     document.documentElement.dataset.ctAudioDelay = String(delay);
+    // 実際に動画の音をずらしている半音数（chordsound-main.js がコードの音を合わせる）
+    document.documentElement.dataset.ctAudioShift = String(delay > 0 && typeof e.data.semitones === 'number' ? e.data.semitones : 0);
     if (pitchStatus !== e.data.__ctPitchStatus || pitchEngine !== e.data.engine) {
       pitchStatus = e.data.__ctPitchStatus;
       pitchEngine = e.data.engine;

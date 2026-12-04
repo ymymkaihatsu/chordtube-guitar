@@ -231,8 +231,14 @@
   let engine = null;                // { name, delay, process(inL, inR, outL, outR, semis), reset() }
   let enginePromise = null;
 
+  // 動画の音の遅れ（秒）。一度つないだら、移調 0 に戻しても音は Web Audio を通るので
+  // 出力の遅れ（outputLatency）は残る。ScriptProcessor はブロック 2 つぶん遅れる（実測）
   const post = (status) => {
-    const delay = engine && semitones !== 0 && status === 'ok' ? engine.delay : 0;
+    let delay = 0;
+    if (source && ctx && status === 'ok') {
+      const out = ctx.outputLatency || ctx.baseLatency || 0;
+      delay = out + (engine && semitones !== 0 ? engine.delay + BUF / ctx.sampleRate : 0);
+    }
     try {
       window.parent.postMessage({ __ctPitchStatus: status, semitones, engine: engine ? engine.name : null, delay }, parentOrigin);
     } catch (e) { /* noop */ }

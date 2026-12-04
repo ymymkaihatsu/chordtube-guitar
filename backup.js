@@ -12,9 +12,9 @@ function summarize(sync, local) {
   let mine = 0, always = 0;
   const songs = new Set();
   Object.keys(all).forEach((k) => {
-    if (/^my:/.test(k) && Array.isArray(all[k])) mine += all[k].length;
-    else if (/^vp[fp]?:/.test(k)) always++;
-    const m = k.match(/^(?:pin|song|mode|capo|tune)[fp]?:(.+)$/);
+    if (/^my[a-z]?:/.test(k) && Array.isArray(all[k])) mine += all[k].length;
+    else if (/^vp[a-z]{0,2}:/.test(k)) always++;
+    const m = k.match(/^(?:pin|song|mode|capo|tune|drop|ktr)[a-z]{0,2}:(.+)$/);
     if (m) songs.add(m[1]);
   });
   return { mine, always, songs: songs.size };

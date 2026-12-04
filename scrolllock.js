@@ -7,7 +7,9 @@
  *   - スクロール操作による一時停止を検知したら、すぐ自動スクロールを戻す
  *     （ChordTube 自身が今の小節へスクロールし直す）
  *   - 再生を始めた瞬間に、今の小節へスクロールする
- * 自動スクロールボタンを自分で押してオフにした場合は何もしない。
+ *   - 固定をオンにした瞬間、自動スクロールがオフになっていたら戻す
+ *     （固定をオフにしている間のスクロールで一時停止していた分）
+ * 自動スクロールボタンを自分で押してオフにした場合は何もしない（固定をオンにし直したときを除く）。
  * ずらした位置を保って追従する部分は follow-main.js（ページ側で動く）。
  */
 (() => {
@@ -16,12 +18,19 @@
   window.__ctScrollLockLoaded = true;
 
   let lock = true;
+  let lockTurnedOn = false; // 固定をオンにし直した（次の tick で自動スクロールを戻す）
   // ページ側スクリプト（follow-main.js）へオン/オフを知らせる
   const publish = () => { document.documentElement.dataset.ctScrollLock = lock ? '1' : '0'; };
   publish();
   try {
     chrome.storage.sync.get({ scrollLock: true }, (v) => { lock = v.scrollLock; publish(); });
-    chrome.storage.onChanged.addListener((ch) => { if (ch.scrollLock) { lock = ch.scrollLock.newValue; publish(); } });
+    chrome.storage.onChanged.addListener((ch) => {
+      if (!ch.scrollLock) return;
+      const v = !!ch.scrollLock.newValue;
+      if (v && !lock) lockTurnedOn = true;
+      lock = v;
+      publish();
+    });
   } catch (e) { /* 保存できない環境ではオンのまま */ }
 
   // ---- スペースキーは再生/一時停止だけ。ページのスクロールやボタンの押下には使わない
@@ -95,7 +104,15 @@
     const pressed = btn ? btn.getAttribute('aria-pressed') === 'true' : null;
     const playing = isPlaying();
 
-    if (lock && btn) {
+    if (lock && btn && lockTurnedOn) {
+      // 固定をオンにし直した: 自動スクロールが止まっていたら戻す（ChordTube が今の小節へスクロールし直す）
+      lockTurnedOn = false;
+      if (pressed === false) {
+        selfClick = true;
+        btn.click();
+        selfClick = false;
+      }
+    } else if (lock && btn) {
       // 再生中に「オン → オフ」になり、自分でボタンを押していない → スクロール操作による一時停止
       if (playing && prevPressed === true && pressed === false && Date.now() - lastUserToggle > 800) {
         selfClick = true;

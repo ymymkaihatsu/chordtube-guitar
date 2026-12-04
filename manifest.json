@@ -2,9 +2,9 @@
   "manifest_version": 3,
   "name": "コードフォーム表示 for ChordTube",
   "short_name": "コードフォーム表示",
-  "version": "1.14.0",
+  "version": "1.23.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwdXg76z1CqIr98hUTE8tRxJyarLQsDEuwJs1GCt6/doeSvssjqiMvsuXfLo7uJawHVcIYNZGcSS7Iayh56yiVVKS214mr88J0ca16WQq9RNWDQdsey2EBBseS3iHUrlJsPJRRQ+I4c6Rvi/lnOh2kCYASe4D1/8C/nBnHOUIY/UW/nVEunAuGalIYtH1En1qi2vIVaylbIqZv4yjdlfSyJJDg+C1qefU+krAXa6GrtT5WfZa0gX5uFbROe2D+lokhETN9S3dOc2wwPqCLJ8xNthDDyMePWuAuyWHTM5JgxjLy7q7wchklimaJhZOqy+GlrB+kdp9+CY3V2DitpP9EwIDAQAB",
-  "description": "ChordTube（非公式）用。コードにマウスを乗せるとギター・ピアノの押さえ方を表示。移調（動画の音も）、カポ・半音下げ表示、自動スクロール固定など。",
+  "description": "ChordTube（非公式）用。コードにマウスを乗せるとギター・ピアノの押さえ方を表示。移調（動画の音も）、カポ・半音下げ表示、ウクレレ、自動スクロール固定、小節の範囲選択（くり返し再生・共有）など。",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -36,8 +36,10 @@
       "js": [
         "chords.js",
         "piano.js",
+        "ukulele.js",
         "content.js",
-        "scrolllock.js"
+        "scrolllock.js",
+        "rangesel.js"
       ],
       "run_at": "document_idle"
     },
@@ -49,10 +51,24 @@
         "https://*.chord.tube/*"
       ],
       "js": [
-        "follow-main.js"
+        "follow-main.js",
+        "rangecopy-main.js"
       ],
       "world": "MAIN",
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://chordtube.net/*",
+        "https://*.chordtube.net/*",
+        "https://chord.tube/*",
+        "https://*.chord.tube/*"
+      ],
+      "js": [
+        "chordsound-main.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
     },
     {
       "matches": [

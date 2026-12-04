@@ -5,10 +5,17 @@ chrome.storage.sync.get(null, (v) => {
   $('mode').value = v.mode || (v.barre ? 'barre' : 'open');
   $('panelPos').value = v.panelPos || 'top';
   $('instrument').value = v.instrument || 'guitar';
+  $('gtrOrient').value = ['h', 'hr'].includes(v.gtrOrient) ? v.gtrOrient : 'v';
+  $('pnoOrient').value = ['v', 'vr'].includes(v.pnoOrient) ? v.pnoOrient : 'h';
+  $('lefty').checked = !!v.lefty;
   $('count').value = String(v.count ?? 4);
 });
 toggles.forEach((k) => $(k).addEventListener('change', () => chrome.storage.sync.set({ [k]: $(k).checked })));
 $('instrument').addEventListener('change', () => chrome.storage.sync.set({ instrument: $('instrument').value }));
+// 図の向き（ギター・ピアノそれぞれで覚える）
+$('gtrOrient').addEventListener('change', () => chrome.storage.sync.set({ gtrOrient: $('gtrOrient').value }));
+$('pnoOrient').addEventListener('change', () => chrome.storage.sync.set({ pnoOrient: $('pnoOrient').value }));
+$('lefty').addEventListener('change', () => chrome.storage.sync.set({ lefty: $('lefty').checked }));
 // 右上／右下を選び直したら、ドラッグで動かした位置は解除する
 $('panelPos').addEventListener('change', () => { chrome.storage.sync.set({ panelPos: $('panelPos').value }); chrome.storage.sync.remove('panelXY'); });
 $('mode').addEventListener('change', () => chrome.storage.sync.set({ mode: $('mode').value }));
@@ -22,6 +29,7 @@ const ranges = {
   miniScale: { def: 100, fmt: (v) => `${v}%` },
   dotTint: { def: 45, fmt: (v) => `${v}%` },
   ghostA: { def: 17, fmt: (v) => `${v}%` },
+  chordLag: { def: 0, fmt: (v) => (v === 0 ? 'なし' : `${v}ms 遅らせる`) },
 };
 const showRange = (k) => { $(k + 'V').textContent = ranges[k].fmt(Number($(k).value)); if (k === 'dotTint' || k === 'ghostA') drawPreview(); };
 
@@ -98,7 +106,7 @@ Object.keys(ranges).forEach((k) => $(k).addEventListener('input', () => {
 }));
 $('resetView').addEventListener('click', () => {
   const o = {};
-  Object.keys(ranges).forEach((k) => { o[k] = ranges[k].def; $(k).value = String(o[k]); showRange(k); });
+  Object.keys(ranges).filter((k) => k !== 'chordLag').forEach((k) => { o[k] = ranges[k].def; $(k).value = String(o[k]); showRange(k); });
   chrome.storage.sync.set(o);
 });
 

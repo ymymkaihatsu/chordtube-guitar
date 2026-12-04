@@ -8,8 +8,9 @@
   const NOTE_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
   const SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const FLAT = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
-  // 6弦 → 1弦 (E2 A2 D3 G3 B3 E4)
-  const TUNING = [40, 45, 50, 55, 59, 64];
+  // 調弦ごとに押さえ方の作り手を作る（TUNING: 6弦 → 1弦 の音の高さ）
+  //   レギュラー: E2 A2 D3 G3 B3 E4 / ドロップ: 6弦だけ全音下げ（D2）
+  function build(TUNING) {
 
   function notePc(s) {
     let pc = NOTE_PC[s[0]];
@@ -173,6 +174,7 @@
       bassName,
       slash: !!bassName,
       power: c.power,
+      parts: c,
       tones,
       names,
     };
@@ -705,8 +707,10 @@
       }
     }
     let yield_ = null;
-    // パワーコード（ルート・5度・オクターブ）。4弦ルートだけオクターブの位置が1つずれる（2弦が長3度上のため）
-    const power = (rs) => (rs < 2 ? [0, 2, 2] : [0, 2, 3]);
+    // 根音からの音程（半音）を、となりの弦ごとのフレットのずれに直す（調弦に合わせて計算。ドロップでも正しくなる）
+    const ivOffs = (ivs) => (rs) => ivs.map((iv, i) => iv - (TUNING[rs + i] - TUNING[rs]));
+    // パワーコード（ルート・5度・オクターブ）。レギュラーなら 6・5弦ルートは [0,2,2]、4弦ルートは [0,2,3]、ドロップの6弦は [0,0,0]
+    const power = ivOffs([0, 7, 12]);
 
     const root = chord.root;
     const hasRoot5 = allowed.has((root + 7) % 12);
@@ -728,24 +732,24 @@
     // 完全5度がないコードの特徴的な2音
     if (!hasRoot5 && allowed.has((root + 6) % 12)) {
       yield_ = (fr) => add(fr, 'tritone', 'R＋♭5', 0.8);
-      eachRoot(root, () => [0, 1]);
+      eachRoot(root, ivOffs([0, 6]));
     }
     if (!hasRoot5 && allowed.has((root + 8) % 12)) {
       yield_ = (fr) => add(fr, 'aug', 'R＋#5', 0.3);
-      eachRoot(root, (rs) => (rs < 2 ? [0, 3] : [0, 3]));
+      eachRoot(root, ivOffs([0, 8]));
     }
     // 分数コード: ベース音＋その♭5（G7/B の B＋F など、パッシングディミニッシュ的な響き）
     if (chord.slash && allowed.has((chord.bass + 6) % 12)) {
       const label = `${nm(chord.bass)}＋${nm((chord.bass + 6) % 12)}（${lab(chord.bass)}＋${lab((chord.bass + 6) % 12)}）`;
       yield_ = (fr, rs) => add(fr, 'tritone', label, 0.45 + (rs === 2 ? 0.35 : 0));
-      eachRoot(chord.bass, (rs) => (rs < 2 ? [0, 1, 2] : [0, 1, 3]));
+      eachRoot(chord.bass, ivOffs([0, 6, 12]));
     }
     // 分数コード: ベース音のオクターブ / ベース音＋分子のルート
     if (chord.slash) {
       for (const bs of [0, 1]) {
         for (const n of [pcFret(bs, chord.bass), pcFret(bs, chord.bass) + 12]) {
           const fr = [-1, -1, -1, -1, -1, -1];
-          fr[bs] = n; fr[bs + 2] = n + 2;
+          fr[bs] = n; fr[bs + 2] = n + 12 - (TUNING[bs + 2] - TUNING[bs]);
           add(fr, 'bassOct', `${nm(chord.bass)}のオクターブ`, 0.5);
           for (let s2 = bs + 1; s2 <= bs + 2; s2++) {
             for (let f = Math.max(0, n - 1); f <= n + 3; f++) {
@@ -844,6 +848,29 @@
     return p ? p.text : name;
   }
 
+  // テンション（9・11・13、♭9 など、add9）を外して 7th までのコード名にする（ギター・ウクレレ向けの表示用）
+  // 例: CM9 → CM7、Am11 → Am7、G13 → G7、C7(b9,#11) → C7、Fadd9 → F、C6/9 → C6、Dm7(9)/G → Dm7/G
+  // 外すものがないとき・作り直せないときは、もとの名前のまま返す
+  function simplifyName(input) {
+    const ch = parseChord(input);
+    if (!ch || ch.power) return input;
+    const c = ch.parts;
+    if (!c.tensions.length) return input;
+    const t3 = c.third, f = c.fifth, s7 = c.seventh;
+    let core;
+    if (c.sus !== null) core = (s7 === 11 ? 'M7' : s7 === 10 ? '7' : '') + (c.sus === 5 ? 'sus4' : 'sus2');
+    else if (t3 === 3 && f === 6 && s7 === 9) core = 'dim7';
+    else if (t3 === 3 && f === 6 && s7 === 10) core = 'm7(b5)';
+    else if (t3 === 3 && f === 6) core = 'dim';
+    else if (t3 === 4 && f === 8) core = s7 === 10 ? 'aug7' : s7 === 11 ? 'M7(#5)' : 'aug';
+    else {
+      core = (t3 === 3 ? 'm' : '') + (s7 === 11 ? 'M7' : s7 === 10 ? '7' : c.sixth ? '6' : '');
+      if (f === 6) core += '(b5)';
+    }
+    const out = ch.rootName + core + (ch.bassName ? '/' + ch.bassName : '');
+    return parseChord(out) ? out : input;
+  }
+
   // 押さえる形の名前へのずらし量。実音 = 形 + カポ + チューニング（半音下げ = -1）
   const shapeShift = (capo, tune) => -((capo || 0) + (tune || 0));
 
@@ -882,7 +909,12 @@
     return out.sort((a, b) => a.cost - b.cost);
   }
 
-  const api = { parseChord, getVoicings, noteNamesOf, voicingFromFrets, fretsKey, TUNING, transposeName, transposeParts, shapeShift, capoRanking };
+  return { parseChord, getVoicings, noteNamesOf, voicingFromFrets, fretsKey, TUNING, transposeName, transposeParts, shapeShift, capoRanking, simplifyName };
+  }
+
+  const api = build([40, 45, 50, 55, 59, 64]);
+  // ドロップチューニング（6弦を全音下げ）。Drop C# / C / B は、これをさらに半音ずつ下げたもの（カポ・調弦と同じ考え方でずらす）
+  api.drop = build([38, 45, 50, 55, 59, 64]);
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.CTGuitar = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

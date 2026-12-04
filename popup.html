@@ -34,7 +34,16 @@
     <label class="switch"><input type="checkbox" id="inbar"><span class="slider"></span></label>
   </div>
   <div class="row"><span>楽器</span>
-    <select id="instrument"><option value="guitar">ギター</option><option value="piano">ピアノ</option></select>
+    <select id="instrument"><option value="guitar">ギター</option><option value="piano">ピアノ</option><option value="ukulele">ウクレレ</option></select>
+  </div>
+  <div class="row"><span>ギター・ウクレレの図の向き</span>
+    <select id="gtrOrient"><option value="v">縦</option><option value="h">横（ヘッドが左）</option><option value="hr">横（ヘッドが右）</option></select>
+  </div>
+  <div class="row"><span>左利き（ギター・ウクレレの図を左右反転）</span>
+    <label class="switch"><input type="checkbox" id="lefty"><span class="slider"></span></label>
+  </div>
+  <div class="row"><span>ピアノの鍵盤の向き</span>
+    <select id="pnoOrient"><option value="h">横</option><option value="v">縦（低い音が下）</option><option value="vr">縦（低い音が上）</option></select>
   </div>
   <div class="row"><span>押さえ方（初期設定）</span>
     <select id="mode"><option value="open">ロー</option><option value="barre">セーハ</option><option value="few">パワー</option></select>
@@ -61,6 +70,9 @@
   <div class="rng"><div class="top"><span>薄い点の濃さ</span><output id="ghostAV"></output></div><input type="range" id="ghostA" min="0" max="50" step="1"></div>
   <div class="pv" id="preview" aria-label="プレビュー"></div>
   <div class="row"><span></span><button type="button" class="reset" id="resetView">表示の調整を初期値に戻す</button></div>
+  <h2>移調したときの「コードを鳴らす」の音</h2>
+  <div class="rng"><div class="top"><span>コードの音の遅らせ（ChordTube の表示設定の「コードを鳴らす」）</span><output id="chordLagV"></output></div><input type="range" id="chordLag" min="0" max="300" step="10"></div>
+  <p>動画の音の遅れは自動で合わせています。「♪ 音も」で移調しているときに、それでもコードの音が動画より早く聞こえたら大きくします（環境によって変わります。ふつうは 0 のままで大丈夫です）。</p>
   <h2>バックアップ</h2>
   <div class="row"><span>自分の形・選んだ形・設定</span><button type="button" class="reset" id="backup">書き出す／読み込む</button></div>
   <p>赤い点がルート音、○は開放弦、×は弾かない弦です。「定番」は教則本などでよく見るフォームです。<br>押さえ方は、曲のページ右下のボタンで曲ごとに切り替えられます（ここは曲ごとの設定がない曲の初期設定）。「パワー」は、パワーコードなど音を絞った形を出します（歪ませたバッキング向け）。<br>「自動スクロールを固定」をオンにすると、再生中にスクロールしても自動スクロールが外れず、再生開始時に今の小節へ移動します。<br>曲のページのパネルは、左端の点々（つまみ）をドラッグすると好きな位置に動かせます（ダブルクリックで元の位置）。</p>
