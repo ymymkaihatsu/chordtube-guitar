@@ -1834,14 +1834,37 @@
       : `動画も移調する：${pitchAudio ? 'オン' : 'オフ'}` + (engineName ? `\n使用中: ${engineName}` : '');
   }
 
-  // ---------- 移調（ChordTube の表示設定パネルの −/＋ を見えないところで押す） ----------
+  // ---------- 移調（ChordTube の設定パネルの −/＋ を見えないところで押す） ----------
+  // 2026年12月の ChordTube の更新で、ボタンの名前が「表示設定」→「移調・表記と音の設定」、
+  // 移調の −/＋ が「-1/+1」→「半音下げる/半音上げる」、値の表示が「±0」→「移調」（0 のとき）・「+2 ↺」に変わった。
+  // 古い形にも新しい形にも合うように探す。
+  const visibleEl = (el) => !!el && el.getClientRects().length > 0;
   const settingsButton = () =>
-    [...document.querySelectorAll('button[aria-label="表示設定"]')].find((b) => b.getClientRects().length > 0) || null;
-  const panelStep = (d) => document.querySelector(`[role=dialog] button[aria-label="${d > 0 ? '+1' : '-1'}"]`);
+    [...document.querySelectorAll('button[data-guide="settings"], button[aria-label="移調・表記と音の設定"], button[aria-label="表示設定"]')].find(visibleEl) || null;
+  const tpGroup = () => document.querySelector('[role=dialog] [role=group][aria-label="移調"]');
+  const panelStep = (d) => {
+    const g = tpGroup();
+    if (g) return g.querySelector(`button[aria-label="${d > 0 ? '半音上げる' : '半音下げる'}"]`);
+    return document.querySelector(`[role=dialog] button[aria-label="${d > 0 ? '+1' : '-1'}"]`);
+  };
   const readPanelValue = () => {
+    const g = tpGroup();
+    if (g) {
+      // 真ん中のボタン：aria-label「移調 2、移調を解除して…」／文字「+2 ↺」。0 のときは「移調」だけ
+      const mid = g.querySelector('button[aria-label^="移調"]') || g.querySelector('button:nth-child(2)');
+      if (!mid) return null;
+      const m = ((mid.getAttribute('aria-label') || '') + ' ' + mid.textContent).replace(/[−－]/g, '-').match(/[+-]?\d+/);
+      return m ? parseInt(m[0], 10) : 0;
+    }
     const plus = panelStep(1);
     const v = plus && plus.previousElementSibling ? parseInt(plus.previousElementSibling.textContent.replace('±', ''), 10) : NaN;
     return Number.isFinite(v) ? v : null;
+  };
+  // 設定パネルがほかのタブ（ジャンル・関連曲）を開いているときは「表記と音」に切り替える
+  const showNotationTab = () => {
+    const d = document.querySelector('[role=dialog]');
+    const tab = d && [...d.querySelectorAll('button')].find((b) => b.textContent.trim() === '表記と音');
+    if (tab) tab.click();
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let busy = false;
@@ -1859,7 +1882,10 @@
         document.head.appendChild(hideStyle);
         sb.click();
         opened = true;
-        for (let i = 0; i < 20 && !panelStep(d); i++) await sleep(25);
+        for (let i = 0; i < 20 && !panelStep(d); i++) {
+          if (i === 6) showNotationTab();
+          await sleep(25);
+        }
       }
       const b = panelStep(d);
       if (!b || b.disabled) return;
